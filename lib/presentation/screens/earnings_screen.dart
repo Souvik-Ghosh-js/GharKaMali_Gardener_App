@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../../data/services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'my_tips_screen.dart';
 
 class EarningsScreen extends StatefulWidget {
   const EarningsScreen({super.key});
@@ -160,6 +161,38 @@ class _EarningsScreenState extends State<EarningsScreen> {
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100), // Changed from -24 to 16
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
+                  // My Tips — verified online tips + payout history (read-only)
+                  GestureDetector(
+                    onTap: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const MyTipsScreen())),
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: cardShadow(),
+                      ),
+                      child: Row(children: [
+                        Container(
+                          width: 42, height: 42,
+                          decoration: BoxDecoration(
+                            color: AppColors.gold.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(Icons.volunteer_activism_rounded, color: AppColors.earth, size: 22),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('My Tips', style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+                          Text('Tips from customers · payouts & references',
+                            style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+                        ])),
+                        const Icon(Icons.chevron_right_rounded, color: AppColors.textMuted),
+                      ]),
+                    ),
+                  ),
                   // Period Toggle
                   Container(
                     padding: const EdgeInsets.all(4),

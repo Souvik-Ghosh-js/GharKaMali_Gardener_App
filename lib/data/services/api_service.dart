@@ -146,6 +146,14 @@ class ApiService {
   Future<Map<String,dynamic>> getGardenerProfile() async =>
       await _req('GET', '/gardener/profile');
 
+  // ── My Tips (read-only; backend ledger is the source of truth) ─────────────
+  Future<Map<String,dynamic>> getTipSummary() async =>
+      await _req('GET', '/gardeners/me/tips/summary');
+  Future<Map<String,dynamic>> getMyTips({int page = 1}) async =>
+      await _req('GET', '/gardeners/me/tips', query: {'page': '$page', 'limit': '20'});
+  Future<Map<String,dynamic>> getMyTipPayouts() async =>
+      await _req('GET', '/gardeners/me/payouts');
+
   Future<Map<String,dynamic>> updateGardenerProfile(Map<String,dynamic> data) async =>
       await _req('PUT', '/gardener/profile', body: data);
 
