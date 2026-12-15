@@ -13,6 +13,7 @@ import 'job_detail_screen.dart';
 import 'leads_screen.dart';
 import 'notifications_screen.dart';
 import 'offers_screen.dart';
+import 'policy_earnings_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback? onJobsTap;
@@ -327,6 +328,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ])),
                     Icon(Icons.chevron_right_rounded, size: 20,
                         color: _offerCount > 0 ? Colors.white54 : AppColors.textFaint),
+                  ]),
+                ),
+                const SizedBox(height: 12),
+                // Policy earnings — this month's accrued pay + monthly statements.
+                PremiumCard(
+                  onTap: () => _push(const PolicyEarningsScreen()),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(children: [
+                    Container(
+                      width: 40, height: 40,
+                      decoration: BoxDecoration(color: AppColors.success.withOpacity(0.10), borderRadius: BorderRadius.circular(12)),
+                      child: const Icon(Icons.savings_rounded, size: 20, color: AppColors.success),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Earnings', style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+                      Text('This month\'s pay & monthly statements', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+                    ])),
+                    const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
                   ]),
                 ),
                 const SizedBox(height: 12),

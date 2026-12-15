@@ -234,6 +234,28 @@ class ApiService {
     return res is Map<String, dynamic> ? res : {};
   }
 
+  // ── POLICY EARNINGS & MONTHLY STATEMENTS (policy v1.1 pay models) ──────────
+  /// Earnings ledger for one month. Amounts are SIGNED PAISE (negative =
+  /// deduction). Returns { period, total_paise, entries: [...] }.
+  Future<Map<String, dynamic>> getPolicyEarnings({String? period}) async {
+    final res = await _req('GET', '/gardener/earnings',
+        query: period != null ? {'period': period} : null);
+    return res is Map<String, dynamic> ? res : {};
+  }
+
+  /// Monthly statements, newest first. net_paise is what gets paid out.
+  Future<List<Map<String, dynamic>>> getStatements() async {
+    final res = await _req('GET', '/gardener/statements');
+    final list = res is List ? res : <dynamic>[];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// One statement with its line entries.
+  Future<Map<String, dynamic>> getStatementDetail(int id) async {
+    final res = await _req('GET', '/gardener/statements/$id');
+    return res is Map<String, dynamic> ? res : {};
+  }
+
   // ── ENGAGEMENT MODEL / ONBOARDING ─────────────────────────────────────────
   /// Current engagement state. engagement_model == null means not onboarded.
   Future<Map<String,dynamic>> getEngagement() async {
