@@ -203,6 +203,50 @@ class ApiService {
         if (bookingId != null) 'booking_id': bookingId,
       });
 
+  // ── ENGAGEMENT MODEL / ONBOARDING ─────────────────────────────────────────
+  /// Current engagement state. engagement_model == null means not onboarded.
+  Future<Map<String,dynamic>> getEngagement() async {
+    final res = await _req('GET', '/gardener/engagement');
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// Model cards (SALARIED / COMMISSION / DAY_BASED) with EN + HI copy,
+  /// plus policy_version, tnc_version and registration_fee_paise.
+  Future<Map<String,dynamic>> getEngagementModels() async {
+    final res = await _req('GET', '/gardener/engagement/models');
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// [availableDays] required (>=1, lowercase 'mon'..'sun') for DAY_BASED.
+  Future<Map<String,dynamic>> selectEngagementModel({
+    required String model,
+    List<String>? availableDays,
+    required String language,
+    required String device,
+  }) async {
+    final res = await _req('POST', '/gardener/engagement/select', body: {
+      'model': model,
+      if (availableDays != null && availableDays.isNotEmpty) 'available_days': availableDays,
+      'language': language,
+      'device': device,
+    });
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// Only valid after a model is selected.
+  Future<Map<String,dynamic>> acceptEngagementTnc({
+    required String language,
+    required String device,
+    required List<String> scopes,
+  }) async {
+    final res = await _req('POST', '/gardener/engagement/accept-tnc', body: {
+      'language': language,
+      'device': device,
+      'scopes': scopes,
+    });
+    return res is Map<String,dynamic> ? res : {};
+  }
+
   // ── DOCUMENTS ─────────────────────────────────────────────────────────────
   Future<List<dynamic>> getGardenerDocuments() async =>
       await _req('GET', '/gardener/documents');

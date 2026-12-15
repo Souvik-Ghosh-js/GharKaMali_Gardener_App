@@ -13,6 +13,7 @@ import 'presentation/screens/jobs_screen.dart';
 import 'presentation/screens/job_detail_screen.dart';
 import 'presentation/screens/earnings_screen.dart';
 import 'presentation/screens/profile_screen.dart';
+import 'presentation/screens/engagement_onboarding_screen.dart';
 import 'presentation/widgets/bottom_nav.dart';
 
 void main() {
@@ -97,14 +98,17 @@ class _RootGate extends StatelessWidget {
     final auth = context.watch<AuthProvider>();
     if (auth.isLoading) return const _SplashScreen();
     if (!auth.isAuthed)  return LoginScreen(onLoggedIn: () => _goHome(context));
-    return const _HomeShell();
+    // Engagement gate: new gardeners pick a model + accept T&C before the app.
+    // Fails open to _HomeShell on any API error, so existing gardeners are
+    // never locked out.
+    return EngagementGate(homeBuilder: (_) => const _HomeShell());
   }
 
   void _goHome(BuildContext ctx) {
     Navigator.pushAndRemoveUntil(ctx,
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 400),
-        pageBuilder: (_, __, ___) => const _HomeShell(),
+        pageBuilder: (_, __, ___) => EngagementGate(homeBuilder: (_) => const _HomeShell()),
         transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
       ),
       (_) => false,
