@@ -38,6 +38,40 @@ const Map<String, String> kEscalationTypeLabels = {
   'need_assistance': 'Need Assistance',
 };
 
+/// Human-readable labels for customer add-on request categories (backend enum).
+const Map<String, String> kRequestCategoryLabels = {
+  'flowers': 'Flowers',
+  'pots_planters': 'Pots & Planters',
+  'plant_stands': 'Plant Stands',
+  'new_plants': 'New Plants',
+  'soil_compost': 'Soil & Compost',
+  'repotting': 'Repotting',
+  'pest_control': 'Pest Control',
+  'garden_lawn_work': 'Garden / Lawn Work',
+  'balcony_terrace_setup': 'Balcony / Terrace Setup',
+  'other': 'Other',
+};
+
+/// Human-readable labels for material types persisted with visit materials.
+const Map<String, String> kMaterialTypeLabels = {
+  'compost': 'Compost',
+  'vermicompost': 'Vermicompost',
+  'manure': 'Manure',
+  'fertilizer': 'Fertilizer',
+  'pest_control': 'Pest Control',
+  'other': 'Other',
+};
+
+/// Three-state checklist statuses accepted by the backend, with labels.
+const Map<String, String> kChecklistStatusLabels = {
+  'done': 'Done',
+  'not_required': 'Not Required',
+  'no': 'No',
+};
+
+String _ymd(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
 class JobDetailScreen extends StatefulWidget {
   final int jobId;
   const JobDetailScreen({super.key, required this.jobId});
@@ -60,7 +94,22 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   // ── Visit report state ─────────────────────────────────────────────────────
   List<Map<String, dynamic>> _checklistItems = [];
   bool _checklistLoading = false, _checklistLoaded = false;
-  final Set<String> _checklistDone = {};
+
+  /// Three-state checklist responses (visit report module): key → status.
+  final Map<String, String> _checkStatus = {};
+  /// Optional per-item note (especially for 'no'): key → note.
+  final Map<String, String> _checkNote = {};
+  final _nextActionCtrl = TextEditingController();
+  DateTime? _nextActionDate;
+  bool _checklistLocked = false;
+  DateTime? _checklistSavedAt;
+  bool _savedChecklistLoaded = false, _savedChecklistLoading = false;
+  /// Raw saved VisitChecklistResponse — drives the read-only view once the
+  /// visit is completed.
+  Map<String, dynamic>? _savedChecklist;
+  /// Anchors the Visit Report card so the checklist completion-gate error can
+  /// scroll to it.
+  final GlobalKey _visitReportKey = GlobalKey();
 
   /// Uploaded visit photos grouped by type ('before' | 'after' | 'problem').
   Map<String, List<Map<String, dynamic>>> _photos = {};
@@ -102,6 +151,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     for (final c in _otpCtrls) c.dispose();
     for (final f in _otpFocus) f.dispose();
     _notesCtrl.dispose();
+    _nextActionCtrl.dispose();
     super.dispose();
   }
 
@@ -150,6 +200,12 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         if (!_checklistLoaded && !_checklistLoading) _loadChecklist();
         if (_report == null && !_reportLoading) _loadReport();
       }
+      // Restore any saved checklist response (upserts survive app restarts);
+      // once completed it also feeds the read-only checklist card.
+      if (['arrived', 'in_progress', 'completed'].contains(_status) &&
+          !_savedChecklistLoaded && !_savedChecklistLoading) {
+        _loadSavedChecklist();
+      }
     } catch (_) {
       if (mounted && !quiet) setState(() => _loading = false);
     }
@@ -183,6 +239,93 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       }
     } finally {
       _checklistLoading = false;
+    }
+  }
+
+  /// Pulls the saved VisitChecklistResponse (if any) from the full report and
+  /// hydrates the three-state selections, notes and next-action fields.
+  Future<void> _loadSavedChecklist() async {
+    _savedChecklistLoading = true;
+    try {
+      final full = await _api.getFullVisitReport(widget.jobId);
+      final saved = full['checklist'];
+      if (!mounted) return;
+      setState(() {
+        _savedChecklistLoaded = true;
+        if (saved is! Map) return;
+        _savedChecklist = Map<String, dynamic>.from(saved);
+        _checklistLocked = saved['locked'] == true;
+        for (final it in (saved['items'] as List? ?? [])) {
+          if (it is! Map) continue;
+          final key = it['key']?.toString() ?? '';
+          if (key.isEmpty) continue;
+          final status = it['status']?.toString();
+          if (kChecklistStatusLabels.containsKey(status)) _checkStatus[key] = status!;
+          final note = it['note']?.toString();
+          if (note != null && note.isNotEmpty) _checkNote[key] = note;
+        }
+        final na = saved['next_action']?.toString();
+        if (na != null && na.isNotEmpty) _nextActionCtrl.text = na;
+        _nextActionDate = DateTime.tryParse(saved['next_action_date']?.toString() ?? '');
+        _checklistSavedAt = DateTime.tryParse(saved['submitted_at']?.toString() ?? '');
+      });
+    } catch (_) {/* checklist simply starts empty */} finally {
+      _savedChecklistLoading = false;
+    }
+  }
+
+  String _checklistLabelFor(String key) {
+    for (final it in _checklistItems) {
+      if ((it['key'] ?? '').toString() == key) return (it['label'] ?? key).toString();
+    }
+    return key;
+  }
+
+  /// PUT the checklist (upsert — saving repeatedly is fine). Returns true on
+  /// success so the sheet can close; a 403 means an admin locked the report.
+  Future<bool> _saveChecklist() async {
+    final template = _checklistItems.isNotEmpty
+        ? _checklistItems
+        : List<Map<String, dynamic>>.from(_fallbackChecklist);
+    final items = <Map<String, dynamic>>[];
+    for (final it in template) {
+      final key = (it['key'] ?? it['label'] ?? '').toString();
+      final status = _checkStatus[key];
+      if (key.isEmpty || status == null) continue;
+      final note = (_checkNote[key] ?? '').trim();
+      items.add({
+        'key': key,
+        'label': (it['label'] ?? key).toString(),
+        'status': status,
+        if (note.isNotEmpty) 'note': note,
+      });
+    }
+    if (items.isEmpty) {
+      showAppToast(context, 'Mark at least one task first', isError: true);
+      return false;
+    }
+    try {
+      final saved = await _api.saveVisitChecklist(
+        widget.jobId,
+        items: items,
+        nextAction: _nextActionCtrl.text.trim(),
+        nextActionDate: _nextActionDate != null ? _ymd(_nextActionDate!) : null,
+      );
+      if (mounted) setState(() {
+        _checklistSavedAt = DateTime.now();
+        if (saved.isNotEmpty) _savedChecklist = saved;
+      });
+      return true;
+    } on ApiException catch (e) {
+      if (mounted) {
+        // 403: "This report is locked. Ask your supervisor to reopen it."
+        if (e.statusCode == 403) setState(() => _checklistLocked = true);
+        showAppToast(context, e.message, isError: true);
+      }
+      return false;
+    } catch (_) {
+      if (mounted) showAppToast(context, 'Could not save the checklist', isError: true);
+      return false;
     }
   }
 
@@ -401,22 +544,45 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
     setState(() => _acting = true);
     final pos = await _currentPosition();
+    // Legacy checklist_done field: labels of the tasks marked Done.
+    final checklistDone = _checkStatus.entries
+        .where((e) => e.value == 'done')
+        .map((e) => _checklistLabelFor(e.key))
+        .toList();
     try {
       await _api.updateBookingStatus(
         bookingId: widget.jobId, status: 'completed',
         notes: _notesCtrl.text.isNotEmpty ? _notesCtrl.text : null,
         extraPlants: _extraPlants > 0 ? _extraPlants : null,
-        checklistDone: _checklistDone.toList(),
+        checklistDone: checklistDone,
         latitude: pos?.latitude, longitude: pos?.longitude,
       );
       await _load(quiet: true);
       if (mounted) showAppToast(context, 'Job completed! Excellent work', isSuccess: true);
     } on ApiException catch (e) {
-      // Server may 400 with "After photo is required…" — surface its message.
-      if (mounted) showAppToast(context, e.message, isError: true);
+      // Server may 400 with "After photo is required…" or "Complete the visit
+      // checklist before finishing the visit" — surface its message.
+      if (mounted) {
+        showAppToast(context, e.message, isError: true);
+        if (e.statusCode == 400 && e.message.toLowerCase().contains('checklist')) {
+          _scrollToChecklist();
+        }
+      }
     } finally {
       if (mounted) setState(() => _acting = false);
     }
+  }
+
+  /// Completion-gate helper: brings the Visit Report card into view and opens
+  /// the checklist sheet so the gardener can finish it.
+  void _scrollToChecklist() {
+    final ctx = _visitReportKey.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx,
+          duration: const Duration(milliseconds: 400),
+          curve: Curves.easeOutCubic, alignment: 0.1);
+    }
+    _openChecklistSheet();
   }
 
   // ── VISIT PHOTOS ──────────────────────────────────────────────────────────
@@ -480,11 +646,26 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   Future<void> _openChecklistSheet() async {
     if (!_checklistLoaded && !_checklistLoading) await _loadChecklist();
     if (!mounted) return;
-    await _openSheet(_ChecklistSheet(
+    final saved = await _openSheet<bool>(_ChecklistSheet(
       items: _checklistItems.isNotEmpty ? _checklistItems : List<Map<String, dynamic>>.from(_fallbackChecklist),
-      done: _checklistDone,
+      statuses: _checkStatus,
+      notes: _checkNote,
+      nextActionCtrl: _nextActionCtrl,
+      nextActionDate: _nextActionDate,
+      onNextActionDate: (d) => _nextActionDate = d,
+      readOnly: _checklistLocked || _status == 'completed',
+      lockedByAdmin: _checklistLocked,
+      onSave: _saveChecklist,
     ));
+    if (saved == true && mounted) showAppToast(context, 'Checklist saved', isSuccess: true);
     if (mounted) setState(() {}); // reflect selections on the report row
+  }
+
+  Future<void> _openRequestSheet() async {
+    final submitted = await _openSheet<bool>(_CustomerRequestSheet(bookingId: widget.jobId));
+    if (submitted == true && mounted) {
+      showAppToast(context, 'Request recorded for the ops team', isSuccess: true);
+    }
   }
 
   Future<void> _openHealthSheet() async {
@@ -648,6 +829,12 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
             // ── COMPLETE JOB FORM ────────────────────────────────────────
             if (_status == 'in_progress') ...[
               _buildCompleteForm(),
+              const SizedBox(height: 12),
+            ],
+
+            // ── CHECKLIST (read-only once the visit is completed) ────────
+            if (_status == 'completed' && _savedChecklist != null) ...[
+              _buildCompletedChecklist(),
               const SizedBox(height: 12),
             ],
 
@@ -899,6 +1086,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     final supPhone = _supervisor?['phone']?.toString();
 
     return Container(
+      key: _visitReportKey,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: AppColors.border), boxShadow: cardShadow()),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -915,8 +1103,11 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         _ReportRow(
           icon: Icons.checklist_rounded, color: AppColors.success,
           title: 'Checklist',
-          subtitle: '${_checklistDone.length} of $checklistTotal tasks done',
-          done: _checklistDone.isNotEmpty,
+          subtitle: _checklistLocked
+              ? 'Locked — ask your supervisor to reopen it'
+              : '${_checkStatus.length} of $checklistTotal tasks recorded'
+                  '${_checklistSavedAt != null ? ' · Saved' : ''}',
+          done: _checklistSavedAt != null,
           onTap: _openChecklistSheet,
         ),
         _ReportRow(
@@ -932,6 +1123,12 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           subtitle: materialsCount > 0 ? '$materialsCount item${materialsCount == 1 ? '' : 's'} recorded' : 'Vermicompost, fertiliser, pots...',
           done: materialsCount > 0,
           onTap: _openMaterialsSheet,
+        ),
+        _ReportRow(
+          icon: Icons.add_shopping_cart_rounded, color: AppColors.earth,
+          title: 'Customer wants something?',
+          subtitle: 'Flowers, pots, repotting… record it for the ops team',
+          onTap: _openRequestSheet,
         ),
         _ReportRow(
           icon: Icons.lightbulb_outline_rounded, color: AppColors.goldDark,
@@ -953,6 +1150,78 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
             onTap: _callSupervisor,
             isLast: true,
           ),
+      ]),
+    ).animate().fadeIn(delay: 120.ms);
+  }
+
+  // ── COMPLETED CHECKLIST (read-only) ───────────────────────────────────────
+  // After completion the server rejects edits (403 "This report is locked…"),
+  // so the saved responses are shown as a record of the visit.
+  Widget _buildCompletedChecklist() {
+    final saved = _savedChecklist!;
+    final items = (saved['items'] as List? ?? []).whereType<Map>().toList();
+    final nextAction = saved['next_action']?.toString() ?? '';
+    final nextDate = DateTime.tryParse(saved['next_action_date']?.toString() ?? '');
+
+    Color statusColor(String s) => s == 'done'
+        ? AppColors.success
+        : s == 'not_required' ? AppColors.textMuted : AppColors.error;
+    IconData statusIcon(String s) => s == 'done'
+        ? Icons.check_circle_rounded
+        : s == 'not_required' ? Icons.remove_circle_outline_rounded : Icons.cancel_rounded;
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: AppColors.border), boxShadow: cardShadow()),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(width: 36, height: 36, decoration: BoxDecoration(color: AppColors.forest.withOpacity(0.08), borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.checklist_rounded, size: 18, color: AppColors.forest)),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Visit Checklist', style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.text)),
+            Text('Read-only — the visit is completed', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+          ])),
+          const Icon(Icons.lock_rounded, size: 16, color: AppColors.textFaint),
+        ]),
+        const SizedBox(height: 14),
+        ...items.map((it) {
+          final status = it['status']?.toString() ?? '';
+          final label = (it['label'] ?? it['key'] ?? '').toString();
+          final note = it['note']?.toString() ?? '';
+          final color = statusColor(status);
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Icon(statusIcon(status), size: 17, color: color),
+                const SizedBox(width: 8),
+                Expanded(child: Text(label, style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2))),
+                Text(kChecklistStatusLabels[status] ?? status,
+                    style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w700, color: color)),
+              ]),
+              if (note.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 25, top: 2),
+                  child: Text(note, style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted, fontStyle: FontStyle.italic)),
+                ),
+            ]),
+          );
+        }),
+        if (nextAction.isNotEmpty || nextDate != null) ...[
+          const SizedBox(height: 4),
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          Text('NEXT ACTION', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
+          const SizedBox(height: 4),
+          Text(
+            [
+              if (nextAction.isNotEmpty) nextAction,
+              if (nextDate != null) 'by ${_ymd(nextDate)}',
+            ].join(' — '),
+            style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
+          ),
+        ],
       ]),
     ).animate().fadeIn(delay: 120.ms);
   }
@@ -1196,60 +1465,219 @@ class _SheetScaffold extends StatelessWidget {
   }
 }
 
-// ── CHECKLIST SHEET ──────────────────────────────────────────────────────────
+// ── CHECKLIST SHEET (three-state: Done / Not Required / No) ──────────────────
 class _ChecklistSheet extends StatefulWidget {
   final List<Map<String, dynamic>> items;
-  final Set<String> done; // shared with the screen — labels of completed tasks
-  const _ChecklistSheet({required this.items, required this.done});
+  final Map<String, String> statuses; // shared with the screen — key → status
+  final Map<String, String> notes;    // shared with the screen — key → note
+  final TextEditingController nextActionCtrl;
+  final DateTime? nextActionDate;
+  final ValueChanged<DateTime?> onNextActionDate;
+  final bool readOnly;
+  final bool lockedByAdmin;
+  final Future<bool> Function() onSave;
+  const _ChecklistSheet({
+    required this.items, required this.statuses, required this.notes,
+    required this.nextActionCtrl, required this.nextActionDate,
+    required this.onNextActionDate, required this.readOnly,
+    required this.lockedByAdmin, required this.onSave,
+  });
   @override State<_ChecklistSheet> createState() => _ChecklistSheetState();
 }
 class _ChecklistSheetState extends State<_ChecklistSheet> {
+  final Map<String, TextEditingController> _noteCtrls = {};
+  final Set<String> _noteOpen = {};
+  DateTime? _nextDate;
+  bool _saving = false;
+
+  static const _statusColors = <String, Color>{
+    'done': AppColors.success,
+    'not_required': AppColors.sage,
+    'no': AppColors.error,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _nextDate = widget.nextActionDate;
+    for (final item in widget.items) {
+      final key = (item['key'] ?? item['label'] ?? '').toString();
+      final ctrl = TextEditingController(text: widget.notes[key] ?? '');
+      ctrl.addListener(() {
+        final v = ctrl.text;
+        if (v.trim().isEmpty) { widget.notes.remove(key); } else { widget.notes[key] = v; }
+      });
+      _noteCtrls[key] = ctrl;
+      if ((widget.notes[key] ?? '').isNotEmpty) _noteOpen.add(key);
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _noteCtrls.values) c.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickNextDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _nextDate ?? now.add(const Duration(days: 7)),
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (picked != null && mounted) {
+      setState(() => _nextDate = picked);
+      widget.onNextActionDate(picked);
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    final ok = await widget.onSave();
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (ok) Navigator.pop(context, true);
+  }
+
+  Widget _statusChip(String key, String status) {
+    final selected = widget.statuses[key] == status;
+    final color = _statusColors[status]!;
+    return Expanded(
+      child: GestureDetector(
+        onTap: widget.readOnly ? null : () => setState(() {
+          if (selected) {
+            widget.statuses.remove(key);
+          } else {
+            widget.statuses[key] = status;
+            // A "No" usually needs a word of explanation — open the note field.
+            if (status == 'no') _noteOpen.add(key);
+          }
+        }),
+        child: Container(
+          margin: const EdgeInsets.only(right: 6),
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? color : AppColors.bgSubtle,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: selected ? color : AppColors.border),
+          ),
+          child: Text(kChecklistStatusLabels[status]!,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.poppins(
+                fontSize: 11, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? Colors.white : AppColors.text2,
+              )),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return _SheetScaffold(
-      title: 'Task Checklist',
-      subtitle: 'Tick off tasks as you complete them.',
+      title: 'Visit Checklist',
+      subtitle: widget.readOnly
+          ? (widget.lockedByAdmin
+              ? 'This report is locked. Ask your supervisor to reopen it.'
+              : 'Read-only — the visit is completed.')
+          : 'Mark each task: Done, Not Required, or No.',
       children: [
         ...widget.items.map((item) {
-          final label = (item['label'] ?? item['key'] ?? '').toString();
-          final required = item['required'] == true;
-          final checked = widget.done.contains(label);
-          return GestureDetector(
-            onTap: () => setState(() {
-              if (checked) { widget.done.remove(label); } else { widget.done.add(label); }
-            }),
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: checked ? AppColors.success.withOpacity(0.07) : AppColors.bgSubtle,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: checked ? AppColors.success.withOpacity(0.4) : AppColors.border),
-              ),
-              child: Row(children: [
-                Icon(
-                  checked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                  size: 20,
-                  color: checked ? AppColors.success : AppColors.textFaint,
-                ),
-                const SizedBox(width: 10),
+          final key = (item['key'] ?? item['label'] ?? '').toString();
+          final label = (item['label'] ?? key).toString();
+          final status = widget.statuses[key];
+          final noteOpen = _noteOpen.contains(key) || (widget.notes[key] ?? '').isNotEmpty;
+          return Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: status != null ? _statusColors[status]!.withOpacity(0.05) : AppColors.bgSubtle,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: status != null ? _statusColors[status]!.withOpacity(0.35) : AppColors.border),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
                 Expanded(child: Text(label, style: GoogleFonts.poppins(
-                  fontSize: 13,
-                  fontWeight: checked ? FontWeight.w600 : FontWeight.w400,
-                  color: checked ? AppColors.success : AppColors.text2,
-                ))),
-                if (required)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(color: AppColors.gold.withOpacity(0.18), borderRadius: BorderRadius.circular(99)),
-                    child: Text('REQUIRED', style: GoogleFonts.poppins(fontSize: 8, fontWeight: FontWeight.w700, color: AppColors.goldDark, letterSpacing: 0.5)),
+                  fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.text2))),
+                if (!widget.readOnly)
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      if (noteOpen) {
+                        _noteOpen.remove(key);
+                        _noteCtrls[key]?.clear();
+                      } else {
+                        _noteOpen.add(key);
+                      }
+                    }),
+                    child: Icon(noteOpen ? Icons.sticky_note_2_rounded : Icons.sticky_note_2_outlined,
+                        size: 17, color: noteOpen ? AppColors.forest : AppColors.textFaint),
                   ),
               ]),
-            ),
+              const SizedBox(height: 8),
+              Row(children: kChecklistStatusLabels.keys.map((s) => _statusChip(key, s)).toList()),
+              if (noteOpen) ...[
+                const SizedBox(height: 8),
+                widget.readOnly
+                    ? Text(widget.notes[key] ?? '', style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted, fontStyle: FontStyle.italic))
+                    : TextField(
+                        controller: _noteCtrls[key],
+                        style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2),
+                        decoration: InputDecoration(
+                          hintText: status == 'no' ? 'Why not? (recommended)' : 'Note (optional)',
+                          isDense: true,
+                        ),
+                      ),
+              ],
+            ]),
           );
         }),
-        const SizedBox(height: 12),
-        GkmButton(label: 'Done', icon: Icons.check_rounded, onTap: () => Navigator.pop(context)),
+        const SizedBox(height: 10),
+        Text('NEXT ACTION (OPTIONAL)', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
+        const SizedBox(height: 8),
+        TextField(
+          controller: widget.nextActionCtrl,
+          readOnly: widget.readOnly,
+          maxLines: 2,
+          style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
+          decoration: const InputDecoration(hintText: 'e.g. Apply vermicompost on the next visit...'),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: widget.readOnly ? null : _pickNextDate,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: AppColors.bgSubtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: _nextDate != null ? AppColors.forest.withOpacity(0.4) : AppColors.border),
+                ),
+                child: Row(children: [
+                  Icon(Icons.event_rounded, size: 16, color: _nextDate != null ? AppColors.forest : AppColors.textFaint),
+                  const SizedBox(width: 8),
+                  Text(_nextDate != null ? _ymd(_nextDate!) : 'Pick a date (optional)',
+                      style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w500,
+                          color: _nextDate != null ? AppColors.text2 : AppColors.textFaint)),
+                ]),
+              ),
+            ),
+          ),
+          if (_nextDate != null && !widget.readOnly)
+            GestureDetector(
+              onTap: () => setState(() { _nextDate = null; widget.onNextActionDate(null); }),
+              child: const Padding(
+                padding: EdgeInsets.only(left: 8),
+                child: Icon(Icons.close_rounded, size: 18, color: AppColors.textMuted),
+              ),
+            ),
+        ]),
+        const SizedBox(height: 16),
+        if (widget.readOnly)
+          GkmButton(label: 'Close', outline: true, onTap: () => Navigator.pop(context))
+        else
+          GkmButton(label: 'Save Checklist', icon: Icons.save_rounded, loading: _saving, onTap: _save),
       ],
     );
   }
@@ -1411,7 +1839,14 @@ class _MaterialsSheetState extends State<_MaterialsSheet> {
       if (name.isEmpty) continue;
       final qty = num.tryParse(r.qty.text.trim()) ?? 1;
       final unit = r.unit.text.trim();
-      items.add({'item': name, 'quantity': qty, if (unit.isNotEmpty) 'unit': unit});
+      items.add({
+        'item': name,
+        'quantity': qty,
+        if (unit.isNotEmpty) 'unit': unit,
+        // Visit report spec §5: compost/fertilizer service history.
+        if (r.materialType != null) 'material_type': r.materialType,
+        if (r.nextDue != null) 'next_due_date': _ymd(r.nextDue!),
+      });
     }
     if (items.isEmpty) {
       showAppToast(context, 'Add at least one material', isError: true);
@@ -1456,40 +1891,114 @@ class _MaterialsSheetState extends State<_MaterialsSheet> {
         const SizedBox(height: 14),
         ...List.generate(_rows.length, (i) {
           final r = _rows[i];
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(children: [
-              Expanded(flex: 5, child: TextField(
-                controller: r.item,
-                style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
-                decoration: const InputDecoration(hintText: 'Item', isDense: true),
-              )),
-              const SizedBox(width: 8),
-              Expanded(flex: 2, child: TextField(
-                controller: r.qty,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
-                decoration: const InputDecoration(hintText: 'Qty', isDense: true),
-              )),
-              const SizedBox(width: 8),
-              Expanded(flex: 3, child: TextField(
-                controller: r.unit,
-                style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
-                decoration: const InputDecoration(hintText: 'Unit (kg)', isDense: true),
-              )),
-              if (_rows.length > 1)
-                GestureDetector(
-                  onTap: () {
-                    final removed = _rows.removeAt(i);
-                    setState(() {});
-                    // Dispose after the frame so the TextFields detach first.
-                    WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
-                  },
-                  child: const Padding(
-                    padding: EdgeInsets.only(left: 6),
-                    child: Icon(Icons.remove_circle_outline_rounded, size: 20, color: AppColors.error),
+          return Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.bgSubtle.withOpacity(0.5),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.borderLight),
+            ),
+            child: Column(children: [
+              Row(children: [
+                Expanded(flex: 5, child: TextField(
+                  controller: r.item,
+                  style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
+                  decoration: const InputDecoration(hintText: 'Item', isDense: true),
+                )),
+                const SizedBox(width: 8),
+                Expanded(flex: 2, child: TextField(
+                  controller: r.qty,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
+                  decoration: const InputDecoration(hintText: 'Qty', isDense: true),
+                )),
+                const SizedBox(width: 8),
+                Expanded(flex: 3, child: TextField(
+                  controller: r.unit,
+                  style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
+                  decoration: const InputDecoration(hintText: 'Unit (kg)', isDense: true),
+                )),
+                if (_rows.length > 1)
+                  GestureDetector(
+                    onTap: () {
+                      final removed = _rows.removeAt(i);
+                      setState(() {});
+                      // Dispose after the frame so the TextFields detach first.
+                      WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.only(left: 6),
+                      child: Icon(Icons.remove_circle_outline_rounded, size: 20, color: AppColors.error),
+                    ),
                   ),
-                ),
+              ]),
+              const SizedBox(height: 8),
+              // Optional type + next-due date — feed the customer's
+              // compost/fertilizer service history (visit report spec §5).
+              Row(children: [
+                Expanded(child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: r.materialType != null ? AppColors.forest.withOpacity(0.4) : AppColors.border),
+                  ),
+                  child: DropdownButtonHideUnderline(child: DropdownButton<String?>(
+                    value: r.materialType,
+                    isExpanded: true,
+                    isDense: true,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    hint: Text('Type (optional)', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textFaint)),
+                    icon: const Icon(Icons.expand_more_rounded, size: 16, color: AppColors.textFaint),
+                    items: [
+                      DropdownMenuItem<String?>(value: null,
+                          child: Text('No type', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textFaint))),
+                      ...kMaterialTypeLabels.entries.map((e) => DropdownMenuItem<String?>(
+                        value: e.key,
+                        child: Text(e.value, style: GoogleFonts.poppins(fontSize: 11, color: AppColors.text2)),
+                      )),
+                    ],
+                    onChanged: (v) => setState(() => r.materialType = v),
+                  )),
+                )),
+                const SizedBox(width: 8),
+                Expanded(child: GestureDetector(
+                  onTap: () async {
+                    final now = DateTime.now();
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: r.nextDue ?? now.add(const Duration(days: 30)),
+                      firstDate: now,
+                      lastDate: now.add(const Duration(days: 365)),
+                    );
+                    if (picked != null && mounted) setState(() => r.nextDue = picked);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: r.nextDue != null ? AppColors.forest.withOpacity(0.4) : AppColors.border),
+                    ),
+                    child: Row(children: [
+                      Icon(Icons.event_repeat_rounded, size: 14, color: r.nextDue != null ? AppColors.forest : AppColors.textFaint),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text(
+                        r.nextDue != null ? _ymd(r.nextDue!) : 'Next due (optional)',
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.poppins(fontSize: 11,
+                            color: r.nextDue != null ? AppColors.text2 : AppColors.textFaint),
+                      )),
+                      if (r.nextDue != null)
+                        GestureDetector(
+                          onTap: () => setState(() => r.nextDue = null),
+                          child: const Icon(Icons.close_rounded, size: 14, color: AppColors.textMuted),
+                        ),
+                    ]),
+                  ),
+                )),
+              ]),
             ]),
           );
         }),
@@ -1515,6 +2024,10 @@ class _MaterialRowCtrl {
   final item = TextEditingController();
   final qty = TextEditingController();
   final unit = TextEditingController();
+  /// Backend enum (compost, vermicompost, …) — optional.
+  String? materialType;
+  /// When this material is due again — optional.
+  DateTime? nextDue;
   void dispose() { item.dispose(); qty.dispose(); unit.dispose(); }
 }
 
@@ -1591,6 +2104,86 @@ class _LeadSheetState extends State<_LeadSheet> {
         ),
         const SizedBox(height: 18),
         GkmButton(label: 'Send Suggestion', icon: Icons.send_rounded, loading: _submitting, onTap: _submit),
+      ],
+    );
+  }
+}
+
+// ── CUSTOMER ADD-ON REQUEST SHEET ────────────────────────────────────────────
+// "Customer wants something?" — records an add-on request (flowers, pots,
+// repotting…) for the ops team to quote and follow up.
+class _CustomerRequestSheet extends StatefulWidget {
+  final int bookingId;
+  const _CustomerRequestSheet({required this.bookingId});
+  @override State<_CustomerRequestSheet> createState() => _CustomerRequestSheetState();
+}
+class _CustomerRequestSheetState extends State<_CustomerRequestSheet> {
+  final _api = ApiService();
+  final _detailsCtrl = TextEditingController();
+  String? _category;
+  bool _submitting = false;
+
+  @override
+  void dispose() { _detailsCtrl.dispose(); super.dispose(); }
+
+  Future<void> _submit() async {
+    if (_category == null) {
+      showAppToast(context, 'Select what the customer wants', isError: true);
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      await _api.createCustomerRequest(
+        widget.bookingId,
+        category: _category!,
+        details: _detailsCtrl.text.trim(),
+      );
+      if (mounted) Navigator.pop(context, true);
+    } on ApiException catch (e) {
+      if (mounted) { setState(() => _submitting = false); showAppToast(context, e.message, isError: true); }
+    } catch (_) {
+      if (mounted) { setState(() => _submitting = false); showAppToast(context, 'Could not record the request', isError: true); }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SheetScaffold(
+      title: 'Customer wants something?',
+      subtitle: 'Record it here — the ops team will quote and follow up.',
+      children: [
+        Wrap(
+          spacing: 8, runSpacing: 8,
+          children: kRequestCategoryLabels.entries.map((e) {
+            final selected = _category == e.key;
+            return GestureDetector(
+              onTap: () => setState(() => _category = e.key),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: selected ? AppColors.forest : AppColors.bgSubtle,
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(color: selected ? AppColors.forest : AppColors.border),
+                ),
+                child: Text(e.value, style: GoogleFonts.poppins(
+                  fontSize: 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? Colors.white : AppColors.text2,
+                )),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+        Text('DETAILS', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _detailsCtrl,
+          maxLines: 3,
+          style: GoogleFonts.poppins(fontSize: 14, color: AppColors.text2),
+          decoration: const InputDecoration(hintText: 'e.g. Wants 2 flowering plants for the balcony...'),
+        ),
+        const SizedBox(height: 18),
+        GkmButton(label: 'Record Request', icon: Icons.add_shopping_cart_rounded, loading: _submitting, onTap: _submit),
       ],
     );
   }

@@ -11,6 +11,7 @@ import '../widgets/common_widgets.dart';
 import 'attendance_screen.dart';
 import 'job_detail_screen.dart';
 import 'leads_screen.dart';
+import 'my_tools_screen.dart';
 import 'notifications_screen.dart';
 import 'offers_screen.dart';
 import 'policy_earnings_screen.dart';
@@ -345,6 +346,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text('Earnings', style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
                       Text('This month\'s pay & monthly statements', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+                    ])),
+                    const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
+                  ]),
+                ),
+                const SizedBox(height: 12),
+                // My Tools — company assets issued to this gardener (receipt
+                // acknowledgements, issue reports, tool requests).
+                PremiumCard(
+                  onTap: () => _push(const MyToolsScreen()),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(children: [
+                    Container(
+                      width: 40, height: 40,
+                      decoration: BoxDecoration(color: AppColors.earth.withOpacity(0.12), borderRadius: BorderRadius.circular(12)),
+                      child: const Icon(Icons.handyman_rounded, size: 20, color: AppColors.earth),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('My Tools', style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+                      Text('Tools issued to you, receipts & requests', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
                     ])),
                     const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
                   ]),

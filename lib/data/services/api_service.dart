@@ -356,8 +356,75 @@ class ApiService {
         if (photoUrl != null && photoUrl.isNotEmpty) 'photo_url': photoUrl,
       });
 
+  /// Each item: { item, quantity?, unit?, material_type?, next_due_date? }.
+  /// material_type is a backend enum (compost, vermicompost, manure,
+  /// fertilizer, pest_control, other); next_due_date is YYYY-MM-DD.
   Future<dynamic> submitMaterials(int bookingId, List<Map<String,dynamic>> items) async =>
       await _req('POST', '/gardener/visits/$bookingId/materials', body: {'items': items});
+
+  /// Full visit report (visit-report module). Unlike [getVisitReport] it also
+  /// carries the saved checklist response:
+  /// { checklist: { items, next_action, next_action_date, locked, submitted_at },
+  ///   plant_health, materials, photos: {before, after, other}, customer_requests }.
+  Future<Map<String,dynamic>> getFullVisitReport(int bookingId) async {
+    final res = await _req('GET', '/visits/$bookingId/report');
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// Saves (upserts) the per-visit checklist — safe to call repeatedly.
+  /// Each item: { key, label?, status: 'done'|'not_required'|'no', note? }.
+  /// [nextActionDate] is YYYY-MM-DD. The server 403s with "This report is
+  /// locked…" once the visit report has been locked by an admin.
+  Future<Map<String,dynamic>> saveVisitChecklist(int bookingId, {
+    required List<Map<String,dynamic>> items,
+    String? nextAction, String? nextActionDate,
+  }) async {
+    final res = await _req('PUT', '/gardener/visits/$bookingId/checklist', body: {
+      'items': items,
+      if (nextAction != null && nextAction.isNotEmpty) 'next_action': nextAction,
+      if (nextActionDate != null && nextActionDate.isNotEmpty) 'next_action_date': nextActionDate,
+    });
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// Records an add-on request on the customer's behalf during a visit.
+  /// [category] is a backend enum (flowers, pots_planters, …, other).
+  Future<Map<String,dynamic>> createCustomerRequest(int bookingId, {
+    required String category, String? details,
+  }) async {
+    final res = await _req('POST', '/gardener/visits/$bookingId/requests', body: {
+      'category': category,
+      if (details != null && details.isNotEmpty) 'details': details,
+    });
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  // ── MY TOOLS (company assets issued to this gardener) ─────────────────────
+  /// Open allocations, newest first. Each: { id, quantity, issued_at,
+  /// expected_return_date, acknowledged_at, asset: { asset_code, name,
+  /// category, condition, photo_url } }.
+  Future<List<Map<String,dynamic>>> getMyAssets() async {
+    final res = await _req('GET', '/gardener/assets');
+    final list = res is List ? res : (res is Map ? (res['items'] ?? []) : []);
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String,dynamic>.from(e)).toList()
+        : <Map<String,dynamic>>[];
+  }
+
+  /// Confirms receipt of an issued tool. 400 "Already acknowledged" on repeat.
+  Future<void> acknowledgeAsset(int allocationId) async =>
+      await _req('POST', '/gardener/assets/$allocationId/acknowledge');
+
+  /// [type] is 'lost' | 'damaged' | 'malfunction'. A short note is mandatory.
+  Future<void> reportAssetIssue(int allocationId, {required String type, required String note}) async =>
+      await _req('POST', '/gardener/assets/$allocationId/report', body: {'type': type, 'note': note});
+
+  /// Asks the supervisor for a new or replacement tool. Note is mandatory.
+  Future<void> requestTool({String? category, required String note}) async =>
+      await _req('POST', '/gardener/assets/request', body: {
+        if (category != null && category.isNotEmpty) 'category': category,
+        'note': note,
+      });
 
   // ── LEADS / ESCALATIONS ───────────────────────────────────────────────────
   Future<dynamic> createLead({int? bookingId, required String type, required String note}) async =>
