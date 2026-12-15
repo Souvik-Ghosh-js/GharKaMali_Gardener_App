@@ -6,6 +6,7 @@ import '../../data/services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'my_ratings_screen.dart';
+import 'pay_model_screen.dart';
 
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key});
@@ -126,14 +127,27 @@ class _NotificationTile extends StatelessWidget {
   /// Rating warning / deduction / appeal notifications carry
   /// data.screen == 'ratings'; `data` may arrive as a map or a JSON string.
   bool get _opensRatings {
+    final data = _data;
+    if (data == null) return false;
+    final type = (data['type'] ?? '').toString();
+    return data['screen']?.toString() == 'ratings' ||
+        type == 'rating_warning' || type == 'rating_deduction' || type == 'rating_appeal';
+  }
+
+  /// Pay-model switch updates carry data.screen == 'engagement' /
+  /// data.type == 'model_switch'.
+  bool get _opensPayModel {
+    final data = _data;
+    if (data == null) return false;
+    return data['screen']?.toString() == 'engagement' || data['type']?.toString() == 'model_switch';
+  }
+
+  Map? get _data {
     dynamic data = n['data'];
     if (data is String) {
       try { data = jsonDecode(data); } catch (_) { data = null; }
     }
-    if (data is! Map) return false;
-    final type = (data['type'] ?? '').toString();
-    return data['screen']?.toString() == 'ratings' ||
-        type == 'rating_warning' || type == 'rating_deduction' || type == 'rating_appeal';
+    return data is Map ? data : null;
   }
 
   String get _timeAgo {
@@ -153,12 +167,15 @@ class _NotificationTile extends StatelessWidget {
     final title = (n['title'] ?? 'Notification').toString();
     final body = (n['body'] ?? n['message'] ?? '').toString();
     final opensRatings = _opensRatings;
+    final opensPayModel = !opensRatings && _opensPayModel;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: PremiumCard(
         onTap: opensRatings
             ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MyRatingsScreen()))
-            : null,
+            : opensPayModel
+                ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PayModelScreen()))
+                : null,
         padding: const EdgeInsets.all(16),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
@@ -179,7 +196,7 @@ class _NotificationTile extends StatelessWidget {
               Text(body, style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted, height: 1.4)),
             ],
           ])),
-          if (opensRatings) ...[
+          if (opensRatings || opensPayModel) ...[
             const SizedBox(width: 4),
             const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
           ],

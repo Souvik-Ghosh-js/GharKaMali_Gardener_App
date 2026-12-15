@@ -8,6 +8,7 @@ import '../../data/services/auth_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'my_ratings_screen.dart';
+import 'pay_model_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final VoidCallback onLoggedOut;
@@ -288,6 +289,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ],
                     ).animate().fadeIn(duration: 300.ms).slideY(begin: 0.15, end: 0),
                   const SizedBox(height: 14),
+
+                  // Pay model — current engagement model + switch requests (policy §10)
+                  PremiumCard(
+                    onTap: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const PayModelScreen())).then((_) => _load()),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    child: Row(children: [
+                      Container(
+                        width: 40, height: 40,
+                        decoration: BoxDecoration(
+                            color: AppColors.forest.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(12)),
+                        child: const Icon(Icons.swap_horiz_rounded, size: 20, color: AppColors.forest),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('Pay Model', style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+                        Text(
+                            switch (gp['engagement_model']?.toString()) {
+                              'SALARIED' => 'Salaried (A) · Switch model',
+                              'COMMISSION' => 'Commission (B) · Switch model',
+                              'DAY_BASED' => 'Day-based (C) · Switch model',
+                              _ => 'See or switch how you are paid',
+                            },
+                            style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+                      ])),
+                      const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
+                    ]),
+                  ).animate().fadeIn(delay: 30.ms),
+                  const SizedBox(height: 12),
 
                   // Zones
                   if (zones.isNotEmpty) ...[

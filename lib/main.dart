@@ -16,6 +16,7 @@ import 'presentation/screens/profile_screen.dart';
 import 'presentation/screens/engagement_onboarding_screen.dart';
 import 'presentation/screens/offers_screen.dart';
 import 'presentation/screens/my_ratings_screen.dart';
+import 'presentation/screens/pay_model_screen.dart';
 import 'presentation/widgets/bottom_nav.dart';
 
 void main() {
@@ -141,6 +142,11 @@ class _HomeShellState extends State<_HomeShell> {
       if (!mounted) return;
       Navigator.push(context, MaterialPageRoute(builder: (_) => const MyRatingsScreen()));
     };
+    // Pay-model switch updates open the Pay Model screen.
+    PushService.instance.onOpenEngagement = () {
+      if (!mounted) return;
+      Navigator.push(context, MaterialPageRoute(builder: (_) => const PayModelScreen()));
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) => PushService.instance.flushPendingTap());
   }
 
@@ -149,6 +155,7 @@ class _HomeShellState extends State<_HomeShell> {
     PushService.instance.onOpenJobs = null;
     PushService.instance.onOpenOffers = null;
     PushService.instance.onOpenRatings = null;
+    PushService.instance.onOpenEngagement = null;
     super.dispose();
   }
 

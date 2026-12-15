@@ -41,6 +41,10 @@ class PushService {
   /// appeal updates (data.screen == 'ratings') open the My Ratings screen.
   VoidCallback? onOpenRatings;
 
+  /// Registered by the home shell: pay-model switch updates (data.screen ==
+  /// 'engagement' / data.type == 'model_switch') open the Pay Model screen.
+  VoidCallback? onOpenEngagement;
+
   /// Whether Firebase initialized successfully (google-services.json present).
   bool get isReady => _ready;
 
@@ -183,6 +187,17 @@ class PushService {
       if (onOpenRatings != null) {
         gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
         onOpenRatings!.call();
+      } else {
+        _pendingTap = data; // cold start — replay once the home shell registers
+      }
+      return;
+    }
+
+    // Pay-model switch requested / approved / on hold / applied → Pay Model.
+    if (data['screen']?.toString() == 'engagement' || type == 'model_switch') {
+      if (onOpenEngagement != null) {
+        gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
+        onOpenEngagement!.call();
       } else {
         _pendingTap = data; // cold start — replay once the home shell registers
       }

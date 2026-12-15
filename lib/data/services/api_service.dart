@@ -333,6 +333,41 @@ class ApiService {
     return res is Map<String,dynamic> ? res : {};
   }
 
+  // ── PAY MODEL SWITCH (policy v1.1 §10) ────────────────────────────────────
+  /// Switching rules + this gardener's requests: { current_model,
+  /// last_change_date, gap_months, notice_days, next_eligible_date,
+  /// earliest_effective_date, earliest_mid_month_date, can_request,
+  /// blocked_reason, salary_band_paise: {min, max}, requests: [...] }.
+  Future<Map<String,dynamic>> getModelSwitch() async {
+    final res = await _req('GET', '/gardener/engagement/switch');
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// Asks ops to move to [toModel]. [availableDays] is required for
+  /// DAY_BASED; [effectiveDate] (YYYY-MM-DD) must be a 1st unless
+  /// [midMonth], which also needs a [reason] of at least 10 characters.
+  /// 400 / 409 carry a { message } to show as-is.
+  Future<Map<String,dynamic>> requestModelSwitch({
+    required String toModel,
+    List<String>? availableDays,
+    String? effectiveDate,
+    bool midMonth = false,
+    String? reason,
+  }) async {
+    final res = await _req('POST', '/gardener/engagement/switch', body: {
+      'to_model': toModel,
+      if (availableDays != null && availableDays.isNotEmpty) 'available_days': availableDays,
+      if (effectiveDate != null) 'effective_date': effectiveDate,
+      if (midMonth) 'mid_month': true,
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+    });
+    return res is Map<String,dynamic> ? res : {};
+  }
+
+  /// Withdraws a pending or approved (not yet applied) switch request.
+  Future<void> cancelModelSwitch(int id) async =>
+      await _req('POST', '/gardener/engagement/switch/$id/cancel');
+
   // ── DOCUMENTS ─────────────────────────────────────────────────────────────
   Future<List<dynamic>> getGardenerDocuments() async =>
       await _req('GET', '/gardener/documents');
