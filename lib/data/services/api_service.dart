@@ -256,6 +256,39 @@ class ApiService {
     return res is Map<String, dynamic> ? res : {};
   }
 
+  // ── RATINGS, WARNINGS & APPEALS (policy v1.1 §8) ──────────────────────────
+  /// 90-day average, active warning, recent ratings, rating deductions and
+  /// appeals: { average, count, window_days, min_ratings, warn_threshold,
+  /// low_threshold, appeal_days, warning, categories, ratings, deductions,
+  /// appeals }.
+  Future<Map<String, dynamic>> getMyRatings() async {
+    final res = await _req('GET', '/gardener/ratings');
+    return res is Map<String, dynamic> ? res : {};
+  }
+
+  /// Appeals one customer rating within appeal_days of it. [category] is
+  /// 'abusive' | 'unrelated' | 'incorrect' | 'other'; [reason] >= 10 chars.
+  /// 400 (window passed / validation), 404, 409 (already appealed).
+  Future<Map<String, dynamic>> appealRating({
+    required int bookingId, required String category, required String reason,
+  }) async {
+    final res = await _req('POST', '/gardener/rating-appeals', body: {
+      'kind': 'rating', 'booking_id': bookingId, 'category': category, 'reason': reason,
+    });
+    return res is Map<String, dynamic> ? res : {};
+  }
+
+  /// Appeals a month's rating deduction within appeal_days of the statement.
+  /// The amount is held while it's reviewed and refunded if upheld.
+  Future<Map<String, dynamic>> appealDeduction({
+    required int statementId, required String reason,
+  }) async {
+    final res = await _req('POST', '/gardener/rating-appeals', body: {
+      'kind': 'deduction', 'statement_id': statementId, 'reason': reason,
+    });
+    return res is Map<String, dynamic> ? res : {};
+  }
+
   // ── ENGAGEMENT MODEL / ONBOARDING ─────────────────────────────────────────
   /// Current engagement state. engagement_model == null means not onboarded.
   Future<Map<String,dynamic>> getEngagement() async {

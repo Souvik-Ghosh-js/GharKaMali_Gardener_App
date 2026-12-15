@@ -7,6 +7,7 @@ import '../../data/services/api_service.dart';
 import '../../data/services/auth_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'my_ratings_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final VoidCallback onLoggedOut;
@@ -263,7 +264,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             child: _StatBox(
                                 label: 'Rating',
                                 value: avgRating > 0 ? '${avgRating.toStringAsFixed(1)} ★' : 'New',
-                                color: AppColors.gold
+                                color: AppColors.gold,
+                                onTap: () => Navigator.push(context,
+                                    MaterialPageRoute(builder: (_) => const MyRatingsScreen()))
                             )
                         ),
                         const SizedBox(width: 10),
@@ -599,9 +602,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 class _StatBox extends StatelessWidget {
   final String label, value;
   final Color color;
-  const _StatBox({required this.label, required this.value, required this.color});
+  final VoidCallback? onTap;
+  const _StatBox({required this.label, required this.value, required this.color, this.onTap});
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    child: Container(
     padding: const EdgeInsets.symmetric(vertical: 18),
     decoration: BoxDecoration(
         color: Colors.white,
@@ -630,6 +636,7 @@ class _StatBox extends StatelessWidget {
             )
         ),
       ],
+    ),
     ),
   );
 }

@@ -37,6 +37,10 @@ class PushService {
   /// screen (offers expire in minutes, so they never go to the Jobs tab).
   VoidCallback? onOpenOffers;
 
+  /// Registered by the home shell: rating warnings, rating deductions and
+  /// appeal updates (data.screen == 'ratings') open the My Ratings screen.
+  VoidCallback? onOpenRatings;
+
   /// Whether Firebase initialized successfully (google-services.json present).
   bool get isReady => _ready;
 
@@ -167,6 +171,18 @@ class PushService {
       if (onOpenOffers != null) {
         gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
         onOpenOffers!.call();
+      } else {
+        _pendingTap = data; // cold start — replay once the home shell registers
+      }
+      return;
+    }
+
+    // Rating warnings / deductions / appeal outcomes land on My Ratings.
+    if (data['screen']?.toString() == 'ratings' ||
+        type == 'rating_warning' || type == 'rating_deduction' || type == 'rating_appeal') {
+      if (onOpenRatings != null) {
+        gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
+        onOpenRatings!.call();
       } else {
         _pendingTap = data; // cold start — replay once the home shell registers
       }

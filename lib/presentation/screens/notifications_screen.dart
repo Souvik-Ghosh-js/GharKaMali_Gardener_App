@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../data/services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'my_ratings_screen.dart';
 
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key});
@@ -121,6 +123,19 @@ class _NotificationTile extends StatelessWidget {
     return AppColors.forest;
   }
 
+  /// Rating warning / deduction / appeal notifications carry
+  /// data.screen == 'ratings'; `data` may arrive as a map or a JSON string.
+  bool get _opensRatings {
+    dynamic data = n['data'];
+    if (data is String) {
+      try { data = jsonDecode(data); } catch (_) { data = null; }
+    }
+    if (data is! Map) return false;
+    final type = (data['type'] ?? '').toString();
+    return data['screen']?.toString() == 'ratings' ||
+        type == 'rating_warning' || type == 'rating_deduction' || type == 'rating_appeal';
+  }
+
   String get _timeAgo {
     final raw = (n['created_at'] ?? n['createdAt'] ?? '').toString();
     final d = DateTime.tryParse(raw)?.toLocal();
@@ -137,9 +152,13 @@ class _NotificationTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final title = (n['title'] ?? 'Notification').toString();
     final body = (n['body'] ?? n['message'] ?? '').toString();
+    final opensRatings = _opensRatings;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: PremiumCard(
+        onTap: opensRatings
+            ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MyRatingsScreen()))
+            : null,
         padding: const EdgeInsets.all(16),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
@@ -160,6 +179,10 @@ class _NotificationTile extends StatelessWidget {
               Text(body, style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted, height: 1.4)),
             ],
           ])),
+          if (opensRatings) ...[
+            const SizedBox(width: 4),
+            const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
+          ],
         ]),
       ),
     );
