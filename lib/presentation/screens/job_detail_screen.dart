@@ -288,6 +288,72 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
   }
 
+  /// Cancel an accepted job (dispatch policy: reason mandatory, no fee
+  /// deducted, backend re-dispatches and counts monthly warnings).
+  Future<void> _cancelJob() async {
+    final reason = await _askCancelReason();
+    if (reason == null || !mounted) return;
+    setState(() => _acting = true);
+    HapticFeedback.heavyImpact();
+    try {
+      await _api.cancelJob(widget.jobId, reason);
+      if (!mounted) return;
+      showAppToast(context, 'Job cancelled. No fee deducted — repeated cancellations lead to an ops review.');
+      Navigator.of(context).pop(); // job is no longer this gardener's
+    } on ApiException catch (e) {
+      if (mounted) showAppToast(context, e.message, isError: true);
+    } catch (_) {
+      if (mounted) showAppToast(context, 'Could not cancel. Please try again.', isError: true);
+    } finally {
+      if (mounted) setState(() => _acting = false);
+    }
+  }
+
+  /// Bottom sheet with a mandatory free-text reason. Returns null on dismiss.
+  Future<String?> _askCancelReason() {
+    final ctrl = TextEditingController();
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Cancel this job?',
+              style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.text)),
+          const SizedBox(height: 4),
+          Text('No fee is deducted, but the job goes to another gardener and repeated cancellations lead to an ops review.',
+              style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted, height: 1.4)),
+          const SizedBox(height: 16),
+          TextField(
+            controller: ctrl,
+            maxLines: 2,
+            style: GoogleFonts.poppins(fontSize: 13),
+            decoration: InputDecoration(
+              hintText: 'Why are you cancelling? (required)',
+              hintStyle: GoogleFonts.poppins(fontSize: 13, color: AppColors.textFaint),
+              filled: true,
+              fillColor: AppColors.bgSubtle,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+            ),
+          ),
+          const SizedBox(height: 16),
+          GkmButton(label: 'Cancel Job', danger: true, onTap: () {
+            final r = ctrl.text.trim();
+            if (r.isEmpty) {
+              showAppToast(ctx, 'Please enter a reason', isError: true);
+              return;
+            }
+            Navigator.pop(ctx, r);
+          }),
+          const SizedBox(height: 8),
+          GkmButton(label: 'Keep the job', outline: true, onTap: () => Navigator.pop(ctx)),
+        ]),
+      ),
+    );
+  }
+
   void _callCustomer() {
     final phone = _job?['customer']?['phone']?.toString();
     if (phone == null || phone.isEmpty) return;
@@ -592,6 +658,19 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
             ],
             if (_status == 'en_route') ...[
               GkmButton(label: 'Mark Arrived', icon: Icons.location_on_rounded, loading: _acting, onTap: () => _updateStatus('arrived'), color: AppColors.warning),
+              const SizedBox(height: 12),
+            ],
+            // Cancel an accepted job before starting it. No fee is deducted,
+            // but the backend counts monthly warnings (ops review on the 3rd).
+            if (_status == 'assigned' || _status == 'en_route') ...[
+              GkmButton(
+                label: 'Cancel Job',
+                icon: Icons.close_rounded,
+                outline: true,
+                danger: true,
+                loading: _acting,
+                onTap: _cancelJob,
+              ),
               const SizedBox(height: 12),
             ],
             // Mark Failed — customer not home (only available after arriving)

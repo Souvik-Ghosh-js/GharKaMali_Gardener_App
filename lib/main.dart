@@ -14,6 +14,7 @@ import 'presentation/screens/job_detail_screen.dart';
 import 'presentation/screens/earnings_screen.dart';
 import 'presentation/screens/profile_screen.dart';
 import 'presentation/screens/engagement_onboarding_screen.dart';
+import 'presentation/screens/offers_screen.dart';
 import 'presentation/widgets/bottom_nav.dart';
 
 void main() {
@@ -129,12 +130,18 @@ class _HomeShellState extends State<_HomeShell> {
     super.initState();
     // Notification taps for job alerts land on the Jobs tab.
     PushService.instance.onOpenJobs = () { if (mounted) setState(() => _idx = 1); };
+    // Dispatch-offer pushes open the Offers screen directly.
+    PushService.instance.onOpenOffers = () {
+      if (!mounted) return;
+      Navigator.push(context, MaterialPageRoute(builder: (_) => const OffersScreen()));
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) => PushService.instance.flushPendingTap());
   }
 
   @override
   void dispose() {
     PushService.instance.onOpenJobs = null;
+    PushService.instance.onOpenOffers = null;
     super.dispose();
   }
 

@@ -12,6 +12,7 @@ import 'attendance_screen.dart';
 import 'job_detail_screen.dart';
 import 'leads_screen.dart';
 import 'notifications_screen.dart';
+import 'offers_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback? onJobsTap;
@@ -31,12 +32,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic>? _attToday;
   bool _attLoading = true, _attActing = false;
 
+  // Open dispatch offers (wave engine) — drives the Job Offers card badge.
+  int _offerCount = 0;
+
   @override
   void initState() { super.initState(); _refresh(); }
 
   Future<void> _refresh() async {
     setState(() { _loadingJobs = true; _loadingEarnings = true; _attLoading = true; });
-    await Future.wait([_loadJobs(), _loadEarnings(), _loadAttendance()]);
+    await Future.wait([_loadJobs(), _loadEarnings(), _loadAttendance(), _loadOffers()]);
+  }
+
+  Future<void> _loadOffers() async {
+    try {
+      final offers = await _api.getOffers();
+      if (mounted) setState(() => _offerCount = offers.length);
+    } catch (_) {/* badge only — never block the dashboard */}
   }
 
   Future<void> _loadJobs() async {
@@ -164,8 +175,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  void _push(Widget page) {
-    Navigator.push(context, PageRouteBuilder(
+  Future<void> _push(Widget page) async {
+    await Navigator.push(context, PageRouteBuilder(
       transitionDuration: const Duration(milliseconds: 380),
       reverseTransitionDuration: const Duration(milliseconds: 300),
       pageBuilder: (_, __, ___) => page,
@@ -286,6 +297,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     Expanded(child: _BucketStat(label: 'Done Today', count: _cDoneToday, color: AppColors.success, loading: _loadingJobs)),
                     _bucketDivider(),
                     Expanded(child: _BucketStat(label: 'Upcoming', count: _cUpcoming, color: AppColors.textMuted, loading: _loadingJobs)),
+                  ]),
+                ),
+                const SizedBox(height: 12),
+                // Job Offers — wave dispatch entry point. Highlighted when
+                // offers are waiting (they expire in minutes).
+                PremiumCard(
+                  onTap: () => _push(const OffersScreen()).then((_) => _loadOffers()),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  color: _offerCount > 0 ? AppColors.forest : null,
+                  child: Row(children: [
+                    Container(
+                      width: 40, height: 40,
+                      decoration: BoxDecoration(
+                        color: _offerCount > 0 ? AppColors.gold.withOpacity(0.18) : AppColors.forest.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(Icons.bolt_rounded, size: 22,
+                          color: _offerCount > 0 ? AppColors.gold : AppColors.forest),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(_offerCount > 0 ? '$_offerCount job offer${_offerCount == 1 ? '' : 's'} waiting!' : 'Job Offers',
+                          style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700,
+                              color: _offerCount > 0 ? Colors.white : AppColors.text)),
+                      Text(_offerCount > 0 ? 'Accept before the timer runs out' : 'New jobs near you appear here',
+                          style: GoogleFonts.poppins(fontSize: 11,
+                              color: _offerCount > 0 ? Colors.white60 : AppColors.textMuted)),
+                    ])),
+                    Icon(Icons.chevron_right_rounded, size: 20,
+                        color: _offerCount > 0 ? Colors.white54 : AppColors.textFaint),
                   ]),
                 ),
                 const SizedBox(height: 12),

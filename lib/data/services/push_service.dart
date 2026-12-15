@@ -33,6 +33,10 @@ class PushService {
   /// Jobs tab. Call [flushPendingTap] right after registering.
   VoidCallback? onOpenJobs;
 
+  /// Registered by the home shell: dispatch-offer pushes open the Offers
+  /// screen (offers expire in minutes, so they never go to the Jobs tab).
+  VoidCallback? onOpenOffers;
+
   /// Whether Firebase initialized successfully (google-services.json present).
   bool get isReady => _ready;
 
@@ -157,6 +161,17 @@ class PushService {
   void _handleTap(Map<String, dynamic> data) {
     final type = data['type']?.toString() ?? '';
     final bookingId = int.tryParse(data['booking_id']?.toString() ?? '');
+
+    // Dispatch offers land on the Offers screen — they expire in minutes.
+    if (type == 'dispatch_offer' || type == 'dispatch_offer_reminder') {
+      if (onOpenOffers != null) {
+        gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
+        onOpenOffers!.call();
+      } else {
+        _pendingTap = data; // cold start — replay once the home shell registers
+      }
+      return;
+    }
 
     // Deep link straight to the job when the payload carries a numeric id.
     if (bookingId != null && bookingId > 0) {

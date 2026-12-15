@@ -203,6 +203,37 @@ class ApiService {
         if (bookingId != null) 'booking_id': bookingId,
       });
 
+  // ── DISPATCH OFFERS (wave dispatch: accept within the window or it moves on) ─
+  /// Open job offers for this gardener. Each item:
+  /// { id, booking_number, scheduled_date, scheduled_time, plant_count, area,
+  ///   distance_km?, wave, offered_at, expires_at, earning_estimate? }
+  Future<List<Map<String, dynamic>>> getOffers() async {
+    final res = await _req('GET', '/gardener/offers');
+    final list = res is List ? res : (res is Map ? (res['items'] ?? []) : []);
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+
+  /// First accept wins. Throws ApiException(410, 'Job no longer available' /
+  /// 'This offer has expired') when someone else got there first.
+  Future<Map<String, dynamic>> acceptOffer(int offerId) async {
+    final res = await _req('POST', '/gardener/offers/$offerId/accept');
+    return res is Map<String, dynamic> ? res : {};
+  }
+
+  Future<void> declineOffer(int offerId, {String? reason}) async =>
+      await _req('POST', '/gardener/offers/$offerId/decline', body: {
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      });
+
+  /// Cancels an ACCEPTED job (before starting it). Reason is mandatory.
+  /// No fee is deducted, but the backend counts monthly warnings.
+  Future<Map<String, dynamic>> cancelJob(int bookingId, String reason) async {
+    final res = await _req('POST', '/gardener/jobs/$bookingId/cancel', body: {'reason': reason});
+    return res is Map<String, dynamic> ? res : {};
+  }
+
   // ── ENGAGEMENT MODEL / ONBOARDING ─────────────────────────────────────────
   /// Current engagement state. engagement_model == null means not onboarded.
   Future<Map<String,dynamic>> getEngagement() async {
