@@ -528,16 +528,21 @@ class _MyRatingsScreenState extends State<MyRatingsScreen> {
     ]);
   }
 
+  String _fmtPct(num v) => v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+
   Widget _policyNote() {
     final windowDays = _int(_data['window_days'], 90);
     final minRatings = _int(_data['min_ratings'], 10);
     final warn = (_num(_data['warn_threshold']) ?? 4.0).toStringAsFixed(1);
     final low = (_num(_data['low_threshold']) ?? 3.5).toStringAsFixed(2);
     final days = _appealDays;
+    final midPct = _fmtPct(_num(_data['deduct_mid_pct']) ?? 2);
+    final lowPct = _fmtPct(_num(_data['deduct_low_pct']) ?? 3);
+    final validDays = _int(_data['warning_valid_days'], 90);
     final lines = [
       'Your average covers the last $windowDays days and counts once you have $minRatings reviews.',
-      'First month below $warn: a written warning valid 90 days, no deduction.',
-      'Still below $warn the next month: 2% of that month\'s earnings is deducted (3% if below $low).',
+      'First month below $warn: a written warning valid $validDays days, no deduction.',
+      'Still below $warn the next month: $midPct% of that month\'s earnings is deducted ($lowPct% if below $low).',
       'You can appeal a rating within $days days of receiving it, or a deduction within $days days of the statement. An uninvolved reviewer decides within $days days and gives a reason.',
     ];
     return PremiumCard(
