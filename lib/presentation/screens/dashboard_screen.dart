@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../data/services/api_service.dart';
+import '../../data/services/attendance_fields.dart';
 import '../../data/services/auth_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -101,21 +102,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _loadAttendance() async {
     try {
       final res = await _api.getAttendanceToday();
-      if (mounted) setState(() { _attToday = res is Map<String,dynamic> ? res : null; _attLoading = false; });
+      if (mounted) setState(() { _attToday = AttendanceFields.rowFrom(res); _attLoading = false; });
     } catch (_) {
       if (mounted) setState(() => _attLoading = false);
     }
   }
 
   /// Today's attendance row, or null when not checked in yet.
-  Map<String, dynamic>? get _attRow {
-    var a = _attToday;
-    if (a == null) return null;
-    if (a['attendance'] is Map) a = Map<String, dynamic>.from(a['attendance'] as Map);
-    final hasIn = a['check_in_time'] != null || a['check_in'] != null ||
-        a['checkin_time'] != null || a['check_in_at'] != null;
-    return hasIn ? a : null;
-  }
+  Map<String, dynamic>? get _attRow => _attToday;
 
   Future<Position?> _currentPosition() async {
     try {
@@ -135,10 +129,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     HapticFeedback.mediumImpact();
     final pos = await _currentPosition(); // graceful: null when denied/unavailable
     try {
-      await _api.attendanceCheckIn(latitude: pos?.latitude, longitude: pos?.longitude);
+      final res = await _api.attendanceCheckIn(latitude: pos?.latitude, longitude: pos?.longitude);
+      final row = AttendanceFields.rowFrom(res);
+      if (mounted && row != null) setState(() => _attToday = row);
       if (mounted) showAppToast(context, 'Checked in. Have a great day!', isSuccess: true);
     } on ApiException catch (e) {
-      if (mounted) showAppToast(context, e.message, isError: true);
+      // 409 = already checked in today (e.g. an earlier tap went through):
+      // not an error, the refresh in `finally` brings up Check Out.
+      if (mounted) {
+        if (e.statusCode == 409) {
+          showAppToast(context, 'You are already checked in for today.');
+        } else {
+          showAppToast(context, e.message, isError: true);
+        }
+      }
     } catch (_) {
       if (mounted) showAppToast(context, 'Check-in failed. Please try again.', isError: true);
     } finally {
@@ -150,10 +154,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() => _attActing = true);
     HapticFeedback.mediumImpact();
     try {
-      await _api.attendanceCheckOut();
+      final res = await _api.attendanceCheckOut();
+      final row = AttendanceFields.rowFrom(res);
+      if (mounted && row != null) setState(() => _attToday = row);
       if (mounted) showAppToast(context, 'Checked out. See you tomorrow!', isSuccess: true);
     } on ApiException catch (e) {
-      if (mounted) showAppToast(context, e.message, isError: true);
+      // 409 = already checked out, 400 = server has no check-in for today:
+      // either way the card is stale; the refresh in `finally` corrects it.
+      if (mounted) {
+        if (e.statusCode == 409) {
+          showAppToast(context, 'You have already checked out for today.');
+        } else {
+          showAppToast(context, e.message, isError: true);
+        }
+      }
     } catch (_) {
       if (mounted) showAppToast(context, 'Check-out failed. Please try again.', isError: true);
     } finally {
@@ -477,25 +491,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // ── ATTENDANCE CARD ────────────────────────────────────────────────────────
   Widget _buildAttendanceCard() {
     final row = _attRow;
-    final rawIn  = row?['check_in_time'] ?? row?['check_in'] ?? row?['checkin_time'] ?? row?['check_in_at'];
-    final rawOut = row?['check_out_time'] ?? row?['check_out'] ?? row?['checkout_time'] ?? row?['check_out_at'];
+    final rawIn  = AttendanceFields.checkIn(row);
+    final rawOut = AttendanceFields.checkOut(row);
     final checkedIn = row != null;
     final checkedOut = checkedIn && rawOut != null;
 
-    String fmtTime(dynamic raw) {
-      if (raw == null) return '—';
-      final s = raw.toString();
-      final d = DateTime.tryParse(s)?.toLocal();
-      if (d != null) return '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-      if (s.length >= 5 && s.contains(':')) return s.substring(0, 5);
-      return s;
-    }
+    String fmtTime(dynamic raw) => AttendanceFields.fmtTime(raw);
 
     String hoursLabel() {
-      final h = row?['total_hours'] ?? row?['hours'];
+      final h = AttendanceFields.hours(row);
       if (h != null) return '${(num.tryParse(h.toString()) ?? 0).toStringAsFixed(1)}h';
-      final din = DateTime.tryParse(rawIn?.toString() ?? '')?.toLocal();
-      final dout = DateTime.tryParse(rawOut?.toString() ?? '')?.toLocal();
+      final din = AttendanceFields.parseTime(rawIn);
+      final dout = AttendanceFields.parseTime(rawOut);
       if (din != null && dout != null) {
         final mins = dout.difference(din).inMinutes;
         return '${(mins / 60).toStringAsFixed(1)}h';

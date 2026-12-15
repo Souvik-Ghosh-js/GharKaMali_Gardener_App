@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../data/services/api_service.dart';
+import '../../data/services/attendance_fields.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -278,24 +279,14 @@ class _AttendanceRow extends StatelessWidget {
   final Map<String, dynamic> row;
   const _AttendanceRow({required this.row});
 
-  String _fmtTime(dynamic raw) {
-    if (raw == null) return '—';
-    final s = raw.toString();
-    final d = DateTime.tryParse(s)?.toLocal();
-    if (d != null) return '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-    // Plain "HH:mm:ss" strings
-    if (s.length >= 5 && s.contains(':')) return s.substring(0, 5);
-    return s;
-  }
-
   @override
   Widget build(BuildContext context) {
     final dateRaw = (row['date'] ?? row['attendance_date'] ?? '').toString();
     final d = DateTime.tryParse(dateRaw);
     final dateLabel = d != null ? '${_wd(d.weekday)}, ${d.day} ${_mo(d.month)}' : dateRaw;
-    final checkIn = _fmtTime(row['check_in_time'] ?? row['check_in'] ?? row['checkin_time']);
-    final checkOut = _fmtTime(row['check_out_time'] ?? row['check_out'] ?? row['checkout_time']);
-    final hoursRaw = row['total_hours'] ?? row['hours'];
+    final checkIn = AttendanceFields.fmtTime(AttendanceFields.checkIn(row));
+    final checkOut = AttendanceFields.fmtTime(AttendanceFields.checkOut(row));
+    final hoursRaw = AttendanceFields.hours(row);
     final hours = hoursRaw != null ? '${(num.tryParse(hoursRaw.toString()) ?? 0).toStringAsFixed(1)}h' : null;
 
     return Container(
