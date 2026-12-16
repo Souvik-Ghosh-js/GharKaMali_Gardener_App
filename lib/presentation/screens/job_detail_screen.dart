@@ -93,6 +93,10 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
 
   // ── Visit extras (paid extra plants / time; one-time visits only) ─────────
   List<Map<String, dynamic>> _extraRequests = [];
+
+  // ── Customer contact attempts / no-show (status 'arrived') ────────────────
+  Map<String, dynamic>? _contact;
+  bool _contactBusy = false;
   StreamSubscription<Map<String, dynamic>>? _pushSub;
 
   // ── Visit report state ─────────────────────────────────────────────────────
@@ -223,12 +227,13 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   // adds any customer-purchased `extra_time_minutes`. Falls back to 60 min.
   // ───────────────────────────────────────────────────────────────────────────
   void _manageTickTimer() {
-    if (_status == 'in_progress' && _tickTimer == null) {
+    final ticking = _status == 'in_progress' || _status == 'arrived';
+    if (ticking && _tickTimer == null) {
       _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
         setState(() => _now = DateTime.now());
       });
-    } else if (_status != 'in_progress' && _tickTimer != null) {
+    } else if (!ticking && _tickTimer != null) {
       _tickTimer?.cancel();
       _tickTimer = null;
     }
@@ -273,6 +278,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         if (_report == null && !_reportLoading) _loadReport();
         if (_isOneTime) _loadExtraRequests();
       }
+      if (_status == 'arrived') _loadContact();
       // Restore any saved checklist response (upserts survive app restarts);
       // once completed it also feeds the read-only checklist card.
       if (['arrived', 'in_progress', 'completed'].contains(_status) &&
@@ -490,20 +496,60 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
   }
 
-  Future<void> _markFailed() async {
-    final reason = await showDialog<String>(
+  // ── CUSTOMER CONTACT / NO-SHOW (policy 4.4) ────────────────────────────────
+  Future<void> _loadContact() async {
+    try {
+      final c = await _api.getContactAttempts(widget.jobId);
+      if (mounted) setState(() => _contact = c);
+    } catch (_) {/* panel shows what it had */}
+  }
+
+  Future<void> _logAttempt(String channel) async {
+    if (channel == 'call') _callCustomer();
+    setState(() => _contactBusy = true);
+    try {
+      await _api.logContactAttempt(widget.jobId, channel: channel);
+      await _loadContact();
+      if (mounted) showAppToast(context, 'Contact attempt logged');
+    } on ApiException catch (e) {
+      if (mounted) showAppToast(context, e.message, isError: true);
+    } finally {
+      if (mounted) setState(() => _contactBusy = false);
+    }
+  }
+
+  Future<void> _markNoShow() async {
+    final noteCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => _FailedReasonDialog(),
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Customer not available?', style: GoogleFonts.poppins(fontWeight: FontWeight.w700)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('The visit closes as "customer not available" and the customer is told to reschedule.',
+              style: GoogleFonts.poppins(fontSize: 13, color: AppColors.textMuted)),
+          const SizedBox(height: 12),
+          TextField(controller: noteCtrl, maxLines: 2, decoration: const InputDecoration(hintText: 'Note (optional)')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Back')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Confirm', style: TextStyle(color: AppColors.error, fontWeight: FontWeight.w700))),
+        ],
+      ),
     );
-    if (reason == null || !mounted) return;
+    final note = noteCtrl.text;
+    noteCtrl.dispose();
+    if (ok != true || !mounted) return;
     setState(() => _acting = true);
     HapticFeedback.heavyImpact();
     try {
-      await _api.updateBookingStatus(bookingId: widget.jobId, status: 'failed', notes: reason);
+      final r = await _api.markCustomerNoShow(widget.jobId, note: note);
       await _load(quiet: true);
-      if (mounted) showAppToast(context, 'Visit marked as failed', isError: true);
+      if (mounted) showAppToast(context, '${r['message'] ?? 'Marked customer not available'}');
     } on ApiException catch (e) {
       if (mounted) showAppToast(context, e.message, isError: true);
+      _loadContact();
     } finally {
       if (mounted) setState(() => _acting = false);
     }
@@ -512,15 +558,39 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   /// Cancel an accepted job (dispatch policy: reason mandatory, no fee
   /// deducted, backend re-dispatches and counts monthly warnings).
   Future<void> _cancelJob() async {
-    final reason = await _askCancelReason();
-    if (reason == null || !mounted) return;
+    final ask = await _askCancelReason();
+    if (ask == null || !mounted) return;
     setState(() => _acting = true);
     HapticFeedback.heavyImpact();
     try {
-      await _api.cancelJob(widget.jobId, reason);
+      final r = await _api.cancelJob(widget.jobId, ask.$1, emergency: ask.$2);
       if (!mounted) return;
-      showAppToast(context, 'Job cancelled. No fee deducted — repeated cancellations lead to an ops review.');
-      Navigator.of(context).pop(); // job is no longer this gardener's
+      final d = r['data'] is Map ? Map<String, dynamic>.from(r['data']) : <String, dynamic>{};
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Job cancelled', style: GoogleFonts.poppins(fontWeight: FontWeight.w700)),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${r['message'] ?? 'The job goes to another gardener. No fee is deducted.'}',
+                style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2, height: 1.5)),
+            const SizedBox(height: 10),
+            if (d['cancellations_this_month'] != null)
+              Text('Cancellations this month: ${d['cancellations_this_month']}',
+                  style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.text)),
+            if (d['counted'] == false)
+              Text('This one is not counted.', style: GoogleFonts.poppins(fontSize: 12, color: AppColors.success)),
+            if (d['emergency_claimed'] == true)
+              Text('Ops will verify the emergency; a verified emergency is not counted.',
+                  style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted)),
+            if (d['offers_paused'] == true)
+              Text('New offers are paused until ops reviews your cancellations.',
+                  style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.error)),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+      if (mounted) Navigator.of(context).pop(); // job is no longer this gardener's
     } on ApiException catch (e) {
       if (mounted) showAppToast(context, e.message, isError: true);
     } catch (_) {
@@ -530,15 +600,17 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
   }
 
-  /// Bottom sheet with a mandatory free-text reason. Returns null on dismiss.
-  Future<String?> _askCancelReason() {
+  /// Bottom sheet with a mandatory reason and an emergency flag. Returns
+  /// (reason, emergency) or null on dismiss.
+  Future<(String, bool)?> _askCancelReason() {
     final ctrl = TextEditingController();
-    return showModalBottomSheet<String>(
+    var emergency = false;
+    return showModalBottomSheet<(String, bool)>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => Padding(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) => Padding(
         padding: EdgeInsets.fromLTRB(20, 20, 20, 16 + MediaQuery.of(ctx).viewInsets.bottom),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('Cancel this job?',
@@ -559,19 +631,29 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
             ),
           ),
-          const SizedBox(height: 16),
+          CheckboxListTile(
+            value: emergency,
+            onChanged: (v) => setSheet(() => emergency = v ?? false),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            activeColor: AppColors.forest,
+            title: Text('This is an emergency', style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w600)),
+            subtitle: Text('Ops verifies it; a verified emergency is not counted.',
+                style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+          ),
+          const SizedBox(height: 8),
           GkmButton(label: 'Cancel Job', danger: true, onTap: () {
             final r = ctrl.text.trim();
             if (r.isEmpty) {
               showAppToast(ctx, 'Please enter a reason', isError: true);
               return;
             }
-            Navigator.pop(ctx, r);
+            Navigator.pop(ctx, (r, emergency));
           }),
           const SizedBox(height: 8),
           GkmButton(label: 'Keep the job', outline: true, onTap: () => Navigator.pop(ctx)),
         ]),
-      ),
+      )),
     );
   }
 
@@ -943,17 +1025,10 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            // Mark Failed — customer not home (only available after arriving)
+            // Customer not answering: log contact attempts, wait, then mark
+            // the customer not available (only after arriving).
             if (_status == 'arrived') ...[
-              const SizedBox(height: 4),
-              GkmButton(
-                label: 'Customer Not Home',
-                icon: Icons.person_off_rounded,
-                loading: _acting,
-                onTap: _markFailed,
-                outline: true,
-                danger: true,
-              ),
+              _buildContactPanel(),
               const SizedBox(height: 12),
             ],
 
@@ -1064,6 +1139,71 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           ].join(' · '),
               style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
         ],
+      ]),
+    );
+  }
+
+  // ── CUSTOMER CONTACT PANEL ────────────────────────────────────────────────
+  Widget _buildContactPanel() {
+    final c = _contact ?? const <String, dynamic>{};
+    final logged = toNumber(c['attempts_logged']).toInt();
+    final required = toNumber(c['attempts_required']).toInt();
+    final waitUntil = DateTime.tryParse('${c['wait_until'] ?? ''}')?.toLocal();
+    final left = waitUntil?.difference(_now);
+    final waiting = left != null && !left.isNegative;
+    final attempts = (c['attempts'] as List? ?? const []).whereType<Map>().toList();
+    final canMark = c['can_mark_no_show'] == true || (!waiting && waitUntil != null && required > 0 && logged >= required);
+    const channels = [
+      ('call', 'Call', Icons.call_rounded),
+      ('whatsapp', 'WhatsApp', Icons.chat_rounded),
+      ('sms', 'SMS', Icons.sms_rounded),
+      ('doorbell', 'Doorbell', Icons.doorbell_rounded),
+    ];
+    final hasPhone = (_job?['customer']?['phone'] ?? '').toString().isNotEmpty;
+    return PremiumCard(
+      padding: const EdgeInsets.all(18),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.person_search_rounded, size: 20, color: AppColors.warning),
+          const SizedBox(width: 10),
+          Expanded(child: Text('Customer not answering?',
+              style: GoogleFonts.poppins(fontSize: 14.5, fontWeight: FontWeight.w700, color: AppColors.text))),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+          _contact == null
+              ? 'Log each attempt to reach the customer.'
+              : 'Attempts: $logged of $required'
+                '${waiting ? ' · wait ${left.inMinutes}:${(left.inSeconds % 60).toString().padLeft(2, '0')} more' : waitUntil != null ? ' · wait over' : ''}',
+          style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted),
+        ),
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final ch in channels)
+            if (ch.$1 != 'call' || hasPhone)
+              ActionChip(
+                avatar: Icon(ch.$3, size: 16, color: AppColors.forest),
+                label: Text(ch.$2, style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.forest)),
+                backgroundColor: AppColors.bgSubtle,
+                side: const BorderSide(color: AppColors.border),
+                onPressed: _contactBusy ? null : () => _logAttempt(ch.$1),
+              ),
+        ]),
+        if (attempts.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          for (final a in attempts)
+            Text('• ${a['channel']} at ${formatDate(a['at'], pattern: 'h:mm a')}${(a['note'] ?? '').toString().isNotEmpty ? ' — ${a['note']}' : ''}',
+                style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.text2)),
+        ],
+        const SizedBox(height: 12),
+        GkmButton(
+          label: 'Mark customer not available',
+          icon: Icons.person_off_rounded,
+          outline: true,
+          danger: true,
+          loading: _acting,
+          onTap: canMark ? _markNoShow : null,
+        ),
       ]),
     );
   }
@@ -2649,77 +2789,6 @@ class _EscalationSheetState extends State<_EscalationSheet> {
         ),
         const SizedBox(height: 18),
         GkmButton(label: 'Report Issue', icon: Icons.report_problem_rounded, danger: true, loading: _submitting, onTap: _submit),
-      ],
-    );
-  }
-}
-
-// ── FAILED REASON DIALOG ──────────────────────────────────────────────────────
-class _FailedReasonDialog extends StatefulWidget {
-  @override State<_FailedReasonDialog> createState() => _FailedReasonDialogState();
-}
-class _FailedReasonDialogState extends State<_FailedReasonDialog> {
-  final _ctrl = TextEditingController();
-  String _selected = 'Customer not home';
-
-  static const _reasons = [
-    'Customer not home',
-    'Customer not responding',
-    'Address not found',
-    'Gate locked / no access',
-    'Other',
-  ];
-
-  @override
-  void dispose() { _ctrl.dispose(); super.dispose(); }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: Text('Mark Visit Failed', style: GoogleFonts.poppins(fontWeight: FontWeight.w700, fontSize: 16, color: AppColors.text)),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Select reason:', style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 10),
-          ..._reasons.map((r) => GestureDetector(
-            onTap: () => setState(() => _selected = r),
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: _selected == r ? AppColors.error.withOpacity(0.08) : AppColors.bgSubtle,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: _selected == r ? AppColors.error.withOpacity(0.4) : AppColors.border),
-              ),
-              child: Text(r, style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w500,
-                color: _selected == r ? AppColors.error : AppColors.text2)),
-            ),
-          )),
-          if (_selected == 'Other') ...[
-            TextField(
-              controller: _ctrl,
-              style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
-              decoration: const InputDecoration(hintText: 'Describe the issue...'),
-            ),
-          ],
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text('Cancel', style: GoogleFonts.poppins(color: AppColors.textMuted)),
-        ),
-        TextButton(
-          onPressed: () {
-            final reason = _selected == 'Other' ? _ctrl.text.trim() : _selected;
-            if (reason.isEmpty) return;
-            Navigator.pop(context, reason);
-          },
-          child: Text('Confirm', style: GoogleFonts.poppins(fontWeight: FontWeight.w700, color: AppColors.error)),
-        ),
       ],
     );
   }

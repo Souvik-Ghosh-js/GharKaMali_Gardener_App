@@ -84,7 +84,11 @@ class _OffersScreenState extends State<OffersScreen> {
       }
     } on ApiException catch (e) {
       if (!mounted) return;
-      showAppToast(context, e.message, isError: true);
+      // 410 = taken by another gardener or expired; 409 = this gardener
+      // can't take it right now (overlap, leave, paused…) — the server's
+      // message says why.
+      showAppToast(context, e.statusCode == 410 && e.message.startsWith('Error')
+          ? 'This job was taken or the offer expired.' : e.message, isError: true);
       if (e.statusCode == 410) _removeOffer(id);
       _load(quiet: true);
     } catch (_) {
@@ -225,6 +229,12 @@ class _OffersScreenState extends State<OffersScreen> {
     final timeLabel = (time != null && time.length >= 5) ? time.substring(0, 5) : null;
     final distance = o['distance_km'];
     final earning = o['earning_estimate'];
+    final serviceLabel = o['service_label']?.toString();
+    final duration = o['duration_minutes'];
+    final addons = (o['addons'] as List? ?? const []).whereType<Map>().toList();
+    final vermi = o['vermicompost_kg'];
+    final notes = (o['customer_notes'] ?? '').toString();
+    final wave = o['wave'];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
@@ -245,8 +255,11 @@ class _OffersScreenState extends State<OffersScreen> {
               Text(o['booking_number']?.toString() ?? 'New Job',
                   style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
               const SizedBox(height: 2),
-              Text('$dateLabel${timeLabel != null ? ' · $timeLabel' : ''}',
+              Text('$dateLabel${timeLabel != null ? ' · $timeLabel' : ''}${duration != null ? ' · ${duration} min' : ''}',
                   style: GoogleFonts.poppins(fontSize: 12, color: AppColors.textMuted)),
+              if (serviceLabel != null)
+                Text(serviceLabel + (wave != null ? ' · wave $wave' : ''),
+                    style: GoogleFonts.poppins(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.forest)),
             ])),
             // Countdown pill — red when under 2 minutes.
             Container(
@@ -294,6 +307,19 @@ class _OffersScreenState extends State<OffersScreen> {
                   style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.goldDark)),
             ],
           ]),
+          if (addons.isNotEmpty || vermi != null) ...[
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final a in addons)
+                _chip('${a['name'] ?? 'Add-on'}${toNumber(a['quantity']) > 1 ? ' × ${a['quantity']}' : ''}'),
+              if (vermi != null) _chip('Vermicompost $vermi kg'),
+            ]),
+          ],
+          if (notes.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('“$notes”', maxLines: 3, overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.poppins(fontSize: 11.5, color: AppColors.text2, fontStyle: FontStyle.italic)),
+          ],
           const SizedBox(height: 16),
           Row(children: [
             Expanded(flex: 2, child: GkmButton(
@@ -311,6 +337,12 @@ class _OffersScreenState extends State<OffersScreen> {
           .slideY(begin: 0.12, end: 0, delay: Duration(milliseconds: index * 70), duration: 350.ms, curve: Curves.easeOut),
     );
   }
+
+  Widget _chip(String label) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(color: AppColors.bgSubtle, borderRadius: BorderRadius.circular(99), border: Border.all(color: AppColors.border)),
+        child: Text(label, style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.text2)),
+      );
 
   String _fmtNum(dynamic v) {
     final n = num.tryParse(v.toString()) ?? 0;

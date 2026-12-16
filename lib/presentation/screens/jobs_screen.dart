@@ -21,7 +21,7 @@ class _JobsScreenState extends State<JobsScreen> with SingleTickerProviderStateM
     _Filter('Today',    null,                          'today'),
     _Filter('Assigned', 'assigned',                    null),
     _Filter('Active',   'en_route,arrived,in_progress', null),
-    _Filter('Done',     'completed',                   null),
+    _Filter('Done',     'completed,customer_no_show',  null),
   ];
 
   int _filterIdx = 0;
