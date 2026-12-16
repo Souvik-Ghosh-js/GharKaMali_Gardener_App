@@ -9,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../data/services/api_service.dart';
+import '../../data/services/push_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'leads_screen.dart' show kLeadTypeLabels;
@@ -89,7 +90,10 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   final _otpCtrls = List.generate(4, (_) => TextEditingController());
   final _otpFocus  = List.generate(4, (_) => FocusNode());
   final _notesCtrl = TextEditingController();
-  int _extraPlants = 0;
+
+  // ── Visit extras (paid extra plants / time; one-time visits only) ─────────
+  List<Map<String, dynamic>> _extraRequests = [];
+  StreamSubscription<Map<String, dynamic>>? _pushSub;
 
   // ── Visit report state ─────────────────────────────────────────────────────
   List<Map<String, dynamic>> _checklistItems = [];
@@ -143,6 +147,61 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     _load();
     _loadSupervisor();
     _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) => _load(quiet: true));
+    _pushSub = PushService.instance.foregroundMessages.listen(_onPush);
+  }
+
+  /// Visit-extra pushes for this booking refresh the job; a paid extra also
+  /// shows the instruction and the new end time.
+  void _onPush(Map<String, dynamic> data) {
+    if (int.tryParse('${data['booking_id']}') != widget.jobId || !mounted) return;
+    final type = '${data['type'] ?? ''}';
+    if (!type.startsWith('visit_extra_')) return;
+    _load(quiet: true);
+    if (type == 'visit_extra_paid') {
+      final plants = int.tryParse('${data['extra_plants'] ?? 0}') ?? 0;
+      final minutes = int.tryParse('${data['minutes'] ?? 0}') ?? 0;
+      final end = DateTime.tryParse('${data['new_planned_end_at'] ?? ''}')?.toLocal();
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Customer paid for extras', style: GoogleFonts.poppins(fontWeight: FontWeight.w700)),
+          content: Text(
+            '${_extraInstruction(plants, minutes)}'
+            '${end != null ? '\nVisit now ends at ${TimeOfDay.fromDateTime(end).format(ctx)}.' : ''}',
+            style: GoogleFonts.poppins(fontSize: 14, color: AppColors.text2, height: 1.5),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+    } else {
+      showAppToast(context, type == 'visit_extra_declined'
+          ? 'The customer declined your extra request.'
+          : 'Your extra request expired without payment.', isError: true);
+    }
+  }
+
+  bool get _isOneTime => _job?['booking_type']?.toString() == 'ondemand';
+
+  /// Paid extras on the booking, in order (GET /bookings/:id extras[]).
+  List<Map<String, dynamic>> get _paidExtras {
+    final raw = _job?['extras'];
+    return raw is List ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : [];
+  }
+
+  static String _extraInstruction(int plants, int minutes) =>
+      [if (plants > 0) '+$plants plant${plants == 1 ? '' : 's'}', if (minutes > 0) '+$minutes min'].join(', ');
+
+  Future<void> _loadExtraRequests() async {
+    try {
+      final list = await _api.getVisitExtras(widget.jobId);
+      if (mounted) setState(() => _extraRequests = list);
+    } catch (_) {/* card shows what the booking has */}
+  }
+
+  Future<void> _openExtraRequestSheet() async {
+    final sent = await _openSheet<bool>(_VisitExtraSheet(bookingId: widget.jobId));
+    if (sent == true && mounted) _loadExtraRequests();
   }
 
   @override
@@ -150,6 +209,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     _locTimer?.cancel();
     _refreshTimer?.cancel();
     _tickTimer?.cancel();
+    _pushSub?.cancel();
     for (final c in _otpCtrls) c.dispose();
     for (final f in _otpFocus) f.dispose();
     _notesCtrl.dispose();
@@ -180,7 +240,12 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     return null;
   }
 
+  /// Visit length including paid extra time: the server's visit_minutes_total
+  /// (zone visit minutes + paid extras); older servers fall back to the zone
+  /// minutes + extra_time_minutes.
   int get _visitAllowedMinutes {
+    final total = int.tryParse('${_job?['visit_minutes_total'] ?? ''}');
+    if (total != null && total > 0) return total;
     final gf = _job?['geofenceRef'];
     int base = 60;
     if (gf is Map && gf['visit_minutes'] != null) {
@@ -188,6 +253,11 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
     final extra = int.tryParse((_job?['extra_time_minutes'] ?? 0).toString()) ?? 0;
     return base + extra;
+  }
+
+  DateTime? get _plannedEndAt {
+    final raw = _job?['planned_end_at'];
+    return raw is String && raw.isNotEmpty ? DateTime.tryParse(raw)?.toLocal() : null;
   }
 
   Future<void> _load({bool quiet = false}) async {
@@ -201,6 +271,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       if (['arrived', 'in_progress'].contains(_status)) {
         if (!_checklistLoaded && !_checklistLoading) _loadChecklist();
         if (_report == null && !_reportLoading) _loadReport();
+        if (_isOneTime) _loadExtraRequests();
       }
       // Restore any saved checklist response (upserts survive app restarts);
       // once completed it also feeds the read-only checklist card.
@@ -560,7 +631,6 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       await _api.updateBookingStatus(
         bookingId: widget.jobId, status: 'completed',
         notes: _notesCtrl.text.isNotEmpty ? _notesCtrl.text : null,
-        extraPlants: _extraPlants > 0 ? _extraPlants : null,
         checklistDone: checklistDone,
         latitude: pos?.latitude, longitude: pos?.longitude,
       );
@@ -827,6 +897,12 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               const SizedBox(height: 12),
             ],
 
+            // ── VISIT EXTRAS (one-time visits only) ──────────────────────
+            if (_isOneTime && (['arrived', 'in_progress'].contains(_status) || _paidExtras.isNotEmpty)) ...[
+              _buildExtrasCard(),
+              const SizedBox(height: 12),
+            ],
+
             // ── VISIT REPORT ─────────────────────────────────────────────
             if (_status == 'in_progress') ...[
               _buildVisitReport(),
@@ -911,9 +987,11 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   Widget _buildVisitTimer() {
     final startedAt = _visitStartedAt;
     final allowedMinutes = _visitAllowedMinutes;
+    final plannedEnd = _plannedEndAt;
     final elapsed = startedAt == null ? Duration.zero : _now.difference(startedAt);
     final total = Duration(minutes: allowedMinutes);
-    final remaining = total - elapsed;
+    // The server's planned end already includes paid extra time.
+    final remaining = plannedEnd != null ? plannedEnd.difference(_now) : total - elapsed;
     final overtime = remaining.isNegative;
     final progress = startedAt == null
         ? 0.0
@@ -927,7 +1005,9 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         ? AppColors.error
         : (remaining.inMinutes < 10 ? AppColors.warning : AppColors.success);
 
-    final extraMinutes = int.tryParse((_job?['extra_time_minutes'] ?? 0).toString()) ?? 0;
+    final extraMinutes = _paidExtras.isNotEmpty
+        ? _paidExtras.fold<int>(0, (s, e) => s + (int.tryParse('${e['minutes'] ?? 0}') ?? 0))
+        : int.tryParse((_job?['extra_time_minutes'] ?? 0).toString()) ?? 0;
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -972,15 +1052,102 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           Row(children: [
             const Icon(Icons.add_circle_outline_rounded, size: 13, color: AppColors.forest),
             const SizedBox(width: 6),
-            Text('Customer added $extraMinutes min',
+            Text('Includes $extraMinutes min paid extra time',
                 style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.forest)),
           ]),
         ],
-        if (startedAt != null) ...[
+        if (startedAt != null || plannedEnd != null) ...[
           const SizedBox(height: 6),
-          Text('Started at ${TimeOfDay.fromDateTime(startedAt).format(context)}',
+          Text([
+            if (startedAt != null) 'Started at ${TimeOfDay.fromDateTime(startedAt).format(context)}',
+            if (plannedEnd != null) 'ends at ${TimeOfDay.fromDateTime(plannedEnd).format(context)}',
+          ].join(' · '),
               style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
         ],
+      ]),
+    );
+  }
+
+  // ── VISIT EXTRAS CARD ─────────────────────────────────────────────────────
+  // Paid extras are instructions, in order. Unpaid requests show their status;
+  // nothing is added to the booking until the customer pays.
+  Widget _buildExtrasCard() {
+    final paid = _paidExtras;
+    final open = _extraRequests.where((e) => e['status'] != 'paid').toList();
+    final active = ['arrived', 'in_progress'].contains(_status);
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: AppColors.border), boxShadow: cardShadow()),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(width: 36, height: 36, decoration: BoxDecoration(color: AppColors.earth.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.add_task_rounded, size: 18, color: AppColors.earth)),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Extra plants / time', style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.text)),
+            Text('Only what the customer has paid for', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+          ])),
+        ]),
+        if (paid.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          const FieldLabel('Paid — do these'),
+          const SizedBox(height: 6),
+          for (var i = 0; i < paid.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${i + 1}.', style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.success)),
+                const SizedBox(width: 8),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_extraInstruction(int.tryParse('${paid[i]['extra_plants'] ?? 0}') ?? 0, int.tryParse('${paid[i]['minutes'] ?? 0}') ?? 0),
+                      style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+                  Text([
+                    if (paid[i]['paid_at'] != null) 'Paid ${formatDate(paid[i]['paid_at'], pattern: 'h:mm a')}',
+                    if ((paid[i]['note'] ?? '').toString().isNotEmpty) '${paid[i]['note']}',
+                  ].join(' · '), style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+                ])),
+              ]),
+            ),
+        ],
+        if (open.isNotEmpty && active) ...[
+          const SizedBox(height: 10),
+          const FieldLabel('Your requests'),
+          const SizedBox(height: 6),
+          for (final e in open) _extraRequestRow(e),
+        ],
+        if (active) ...[
+          const SizedBox(height: 12),
+          GkmButton(
+            label: 'Request extra plants / time',
+            icon: Icons.add_rounded,
+            outline: true,
+            onTap: _openExtraRequestSheet,
+          ),
+        ],
+      ]),
+    ).animate().fadeIn(delay: 110.ms);
+  }
+
+  Widget _extraRequestRow(Map<String, dynamic> e) {
+    final status = '${e['status'] ?? ''}';
+    final amount = formatPaise((toNumber(e['total_amount']) * 100).round());
+    final (String label, Color color) = switch (status) {
+      'requested' => ('Waiting for the customer to pay $amount', AppColors.warning),
+      'pending_payment' => ('Customer is paying $amount', AppColors.info),
+      'declined' => ('Declined by the customer', AppColors.error),
+      'expired' => ('Expired — not paid in time', AppColors.textMuted),
+      'cancelled' => ('Cancelled', AppColors.textMuted),
+      _ => (status, AppColors.textMuted),
+    };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(children: [
+        Expanded(child: Text(
+          _extraInstruction(int.tryParse('${e['extra_plants'] ?? 0}') ?? 0, int.tryParse('${e['minutes'] ?? 0}') ?? 0),
+          style: GoogleFonts.poppins(fontSize: 13, color: AppColors.text2),
+        )),
+        Flexible(child: Text(label, textAlign: TextAlign.right,
+            style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w600, color: color))),
       ]),
     );
   }
@@ -1245,19 +1412,6 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           Text('Complete Visit', style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.text)),
         ]),
         const SizedBox(height: 20),
-        // Extra plants
-        Text('EXTRA PLANTS SERVICED', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
-        const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(color: AppColors.bgSubtle, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.border)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            _CountBtn(icon: Icons.remove, onTap: _extraPlants > 0 ? () => setState(() => _extraPlants--) : null),
-            SizedBox(width: 48, child: Text('$_extraPlants', textAlign: TextAlign.center, style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: AppColors.text))),
-            _CountBtn(icon: Icons.add, onTap: () => setState(() => _extraPlants++)),
-          ]),
-        ),
-        const SizedBox(height: 16),
         Text('NOTES (OPTIONAL)', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
         const SizedBox(height: 8),
         TextField(
@@ -1437,6 +1591,202 @@ class _CountBtn extends StatelessWidget {
 }
 
 // ── SHEET SCAFFOLD (shared chrome for the bottom sheets) ─────────────────────
+// ── VISIT EXTRA REQUEST (one-time visits) ────────────────────────────────────
+// The gardener asks the customer to add plants and/or time blocks. The price
+// comes from the server quote; the customer approves by paying in their app.
+class _VisitExtraSheet extends StatefulWidget {
+  final int bookingId;
+  const _VisitExtraSheet({required this.bookingId});
+  @override
+  State<_VisitExtraSheet> createState() => _VisitExtraSheetState();
+}
+
+class _VisitExtraSheetState extends State<_VisitExtraSheet> {
+  final _api = ApiService();
+  final _noteCtrl = TextEditingController();
+  Map<String, dynamic>? _options;
+  Map<String, dynamic>? _quote;
+  String? _error;
+  int _plants = 0, _blocks = 0;
+  bool _quoting = false, _sending = false;
+  int _quoteSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadOptions();
+  }
+
+  @override
+  void dispose() { _noteCtrl.dispose(); super.dispose(); }
+
+  Future<void> _loadOptions() async {
+    try {
+      final o = await _api.getVisitExtraOptions(widget.bookingId);
+      if (mounted) setState(() => _options = o);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  int get _maxBlocks => int.tryParse('${_options?['max_time_blocks'] ?? 0}') ?? 0;
+  int get _blockMinutes => int.tryParse('${_options?['time_block_minutes'] ?? 0}') ?? 0;
+
+  String _rupees(dynamic v) => formatPaise((toNumber(v) * 100).round());
+
+  Future<void> _requote() async {
+    final seq = ++_quoteSeq;
+    if (_plants == 0 && _blocks == 0) { setState(() => _quote = null); return; }
+    setState(() => _quoting = true);
+    try {
+      final q = await _api.quoteVisitExtra(widget.bookingId, extraPlants: _plants, timeBlocks: _blocks);
+      if (mounted && seq == _quoteSeq) setState(() { _quote = q; _quoting = false; });
+    } on ApiException catch (e) {
+      if (mounted && seq == _quoteSeq) { setState(() { _quote = null; _quoting = false; }); showAppToast(context, e.message, isError: true); }
+    }
+  }
+
+  void _setPlants(int v) { setState(() => _plants = v.clamp(0, 99)); _requote(); }
+  void _setBlocks(int v) { setState(() => _blocks = v.clamp(0, _maxBlocks)); _requote(); }
+
+  Future<void> _send() async {
+    if (_plants == 0 && _blocks == 0) {
+      showAppToast(context, 'Add plants or time first', isError: true);
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      final r = await _api.requestVisitExtra(widget.bookingId,
+          extraPlants: _plants, timeBlocks: _blocks, note: _noteCtrl.text);
+      if (!mounted) return;
+      final data = r['data'] is Map ? Map<String, dynamic>.from(r['data']) : <String, dynamic>{};
+      final extra = data['extra'] is Map ? Map<String, dynamic>.from(data['extra']) : <String, dynamic>{};
+      final amount = data['amount'] ?? extra['total_amount'];
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Request sent', style: GoogleFonts.poppins(fontWeight: FontWeight.w700)),
+          content: Text(
+            'Tell the customer: ${_rupees(amount)} (incl. GST) for '
+            '${_JobDetailScreenState._extraInstruction(_plants, _blocks * _blockMinutes)}.\n'
+            'They approve by paying in their app. Do the extra work only after it shows as paid.',
+            style: GoogleFonts.poppins(fontSize: 13.5, color: AppColors.text2, height: 1.5),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+      if (mounted) Navigator.pop(context, true);
+    } on ApiException catch (e) {
+      if (mounted) { setState(() => _sending = false); showAppToast(context, e.message, isError: true); }
+    }
+  }
+
+  Widget _counter(String label, String sub, int value, VoidCallback? dec, VoidCallback? inc) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Row(children: [
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+          Text(sub, style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+        ])),
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(color: AppColors.bgSubtle, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.border)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            _CountBtn(icon: Icons.remove, onTap: dec),
+            SizedBox(width: 40, child: Text('$value', textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w900, color: AppColors.text))),
+            _CountBtn(icon: Icons.add, onTap: inc),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final o = _options;
+    final children = <Widget>[];
+    if (_error != null) {
+      children.add(NoticeBox(icon: Icons.error_outline_rounded, color: AppColors.error, text: _error!));
+    } else if (o == null) {
+      children.add(const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(color: AppColors.forest))));
+    } else if (o['allowed'] != true) {
+      children.add(NoticeBox(icon: Icons.block_rounded, color: AppColors.warning,
+          text: '${o['reason'] ?? 'Extras are not available on this visit.'}'));
+    } else {
+      final booked = o['plant_count_booked'];
+      final paidExtra = toNumber(o['plants_paid_extra']).toInt();
+      children.addAll([
+        _counter('Extra plants',
+            'Booked: ${booked ?? '?'}${paidExtra > 0 ? ' + $paidExtra already paid' : ''}',
+            _plants, _plants > 0 ? () => _setPlants(_plants - 1) : null, () => _setPlants(_plants + 1)),
+        if (_maxBlocks > 0)
+          _counter('Extra time',
+              '$_blockMinutes min per block · up to $_maxBlocks block${_maxBlocks == 1 ? '' : 's'}'
+              '${_blocks > 0 ? ' · +${_blocks * _blockMinutes} min' : ''}',
+              _blocks, _blocks > 0 ? () => _setBlocks(_blocks - 1) : null, _blocks < _maxBlocks ? () => _setBlocks(_blocks + 1) : null)
+        else
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: NoticeBox(icon: Icons.schedule_rounded,
+                text: '${o['time_reason'] ?? 'Extra time is not available on this visit.'}'),
+          ),
+        TextField(
+          controller: _noteCtrl,
+          maxLength: 300,
+          maxLines: 2,
+          style: GoogleFonts.poppins(fontSize: 13),
+          decoration: const InputDecoration(hintText: 'Note for the customer (e.g. found 6 more plants on the terrace)'),
+        ),
+        const SizedBox(height: 6),
+        if (_quoting)
+          const LinearProgressIndicator(color: AppColors.forest)
+        else if (_quote != null)
+          PremiumCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final l in (_quote!['lines'] as List? ?? const []).whereType<Map>())
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(children: [
+                  Expanded(child: Text('${l['description'] ?? l['kind'] ?? ''}',
+                      style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2))),
+                  Text(_rupees(l['total'] ?? 0),
+                      style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.text)),
+                ]),
+              ),
+            if (toNumber(_quote!['gst_amount']) > 0)
+              Text('Includes GST ${_rupees(_quote!['gst_amount'])}',
+                  style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+            const Divider(height: 16),
+            Row(children: [
+              Expanded(child: Text('Customer pays', style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.text))),
+              Text(_rupees(_quote!['total_amount']),
+                  style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: AppColors.forest)),
+            ]),
+            if (_quote!['beyond_max'] == true)
+              Text('Above the price table — ops will confirm the final price.',
+                  style: GoogleFonts.poppins(fontSize: 11, color: AppColors.warning)),
+            if (_quote!['new_planned_end_at'] != null)
+              Text('Visit would end at ${formatDate(_quote!['new_planned_end_at'], pattern: 'h:mm a')}',
+                  style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+          ])),
+        const SizedBox(height: 14),
+        GkmButton(label: 'Send request to customer', icon: Icons.send_rounded, loading: _sending,
+            onTap: (_plants > 0 || _blocks > 0) ? _send : null),
+        const SizedBox(height: 6),
+        Text('Nothing is charged until the customer pays. Unpaid requests expire.',
+            style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+      ]);
+    }
+    return _SheetScaffold(
+      title: 'Request extra plants / time',
+      subtitle: 'The customer approves by paying in their app',
+      children: children,
+    );
+  }
+}
+
 class _SheetScaffold extends StatelessWidget {
   final String title, subtitle;
   final List<Widget> children;

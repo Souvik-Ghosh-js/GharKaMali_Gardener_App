@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -44,6 +45,12 @@ class PushService {
   /// Registered by the home shell: pay-model switch updates (data.screen ==
   /// 'engagement' / data.type == 'model_switch') open the Pay Model screen.
   VoidCallback? onOpenEngagement;
+
+  final StreamController<Map<String, dynamic>> _foreground = StreamController.broadcast();
+
+  /// data payloads of pushes received while the app is open — open screens
+  /// (e.g. the job screen for visit extras) refresh from these.
+  Stream<Map<String, dynamic>> get foregroundMessages => _foreground.stream;
 
   /// Whether Firebase initialized successfully (google-services.json present).
   bool get isReady => _ready;
@@ -142,6 +149,7 @@ class PushService {
   }
 
   Future<void> _showForeground(RemoteMessage message) async {
+    _foreground.add(Map<String, dynamic>.from(message.data));
     final n = message.notification;
     final title = n?.title ?? message.data['title']?.toString() ?? 'GKM Gardener';
     final body  = n?.body  ?? message.data['body']?.toString()  ?? 'You have a new update.';

@@ -233,7 +233,7 @@ class ApiService {
 
   Future<Map<String,dynamic>> updateBookingStatus({
     required int bookingId, required String status,
-    String? notes, int? extraPlants,
+    String? notes,
     XFile? beforeImage, XFile? afterImage,
     List<String>? checklistDone,
     double? latitude, double? longitude, double? accuracyM,
@@ -241,7 +241,6 @@ class ApiService {
   }) async {
     final fields = <String,String>{'booking_id': '$bookingId', 'status': status};
     if (notes != null && notes.isNotEmpty) fields['gardener_notes'] = notes;
-    if (extraPlants != null && extraPlants > 0) fields['extra_plants'] = '$extraPlants';
     if (checklistDone != null && checklistDone.isNotEmpty) fields['checklist_done'] = jsonEncode(checklistDone);
     if (latitude != null) fields['latitude'] = '$latitude';
     if (longitude != null) fields['longitude'] = '$longitude';
@@ -267,6 +266,39 @@ class ApiService {
         if (isMocked != null) 'is_mocked': isMocked,
         if (recordedAt != null) 'recorded_at': recordedAt.toUtc().toIso8601String(),
       });
+
+  // ── VISIT EXTRAS (paid extra plants / time on ONE-TIME visits only) ───────
+  /// Live options for the booking (gardener may read them): { allowed, reason,
+  /// plant_count_booked, plants_paid_extra, time_block_minutes,
+  /// time_block_price, max_time_blocks, time_reason, gst_rate, slabs,
+  /// visit_minutes_total, planned_end_at }.
+  Future<Map<String, dynamic>> getVisitExtraOptions(int bookingId) async {
+    final res = await _req('GET', '/bookings/$bookingId/extras/options');
+    return res is Map<String, dynamic> ? res : {};
+  }
+
+  /// Server price for a selection: { lines, plants_amount, time_amount,
+  /// gst_amount, total_amount, minutes, new_planned_end_at, beyond_max }.
+  Future<Map<String, dynamic>> quoteVisitExtra(int bookingId, {int extraPlants = 0, int timeBlocks = 0}) async {
+    final res = await _req('POST', '/bookings/$bookingId/extras/quote',
+        body: {'extra_plants': extraPlants, 'time_blocks': timeBlocks});
+    return res is Map<String, dynamic> ? res : {};
+  }
+
+  /// Gardener asks the customer to add plants and/or time. Nothing changes
+  /// on the booking until the customer pays. Returns the full envelope:
+  /// { message, data: { extra: {...status 'requested', total_amount}, amount } }.
+  Future<Map<String, dynamic>> requestVisitExtra(int bookingId, {int extraPlants = 0, int timeBlocks = 0, String? note}) async =>
+      await _reqFull('POST', '/gardener/jobs/$bookingId/extras/request', body: {
+        if (extraPlants > 0) 'extra_plants': extraPlants,
+        if (timeBlocks > 0) 'time_blocks': timeBlocks,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      });
+
+  /// All extras on the booking with status (requested | pending_payment |
+  /// paid | declined | expired | cancelled), oldest first.
+  Future<List<Map<String, dynamic>>> getVisitExtras(int bookingId) async =>
+      _list(await _req('GET', '/gardener/jobs/$bookingId/extras'));
 
   // ── DISPATCH OFFERS (wave dispatch: accept within the window or it moves on) ─
   /// Open job offers for this gardener. Each item:
