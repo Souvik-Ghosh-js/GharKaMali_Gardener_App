@@ -17,6 +17,10 @@ import 'presentation/screens/engagement_onboarding_screen.dart';
 import 'presentation/screens/offers_screen.dart';
 import 'presentation/screens/my_ratings_screen.dart';
 import 'presentation/screens/pay_model_screen.dart';
+import 'presentation/screens/attendance_screen.dart';
+import 'presentation/screens/my_tools_screen.dart';
+import 'presentation/screens/support_screens.dart';
+import 'presentation/screens/terms_screen.dart';
 import 'presentation/widgets/bottom_nav.dart';
 
 void main() {
@@ -162,6 +166,8 @@ class _HomeShellState extends State<_HomeShell> {
       if (!mounted) return;
       Navigator.push(context, MaterialPageRoute(builder: (_) => const PayModelScreen()));
     };
+    // Onboarding, terms, exit, grievance, SOS, attendance, tools and pay pushes.
+    PushService.instance.onOpenScreen = _openScreen;
     WidgetsBinding.instance.addPostFrameCallback((_) => PushService.instance.flushPendingTap());
   }
 
@@ -171,7 +177,37 @@ class _HomeShellState extends State<_HomeShell> {
     PushService.instance.onOpenOffers = null;
     PushService.instance.onOpenRatings = null;
     PushService.instance.onOpenEngagement = null;
+    PushService.instance.onOpenScreen = null;
     super.dispose();
+  }
+
+  void _openScreen(String screen, Map<String, dynamic> data) {
+    if (!mounted) return;
+    Widget? page;
+    switch (screen) {
+      case 'earnings':
+      case 'statements':
+        setState(() => _idx = 2);
+        return;
+      case 'onboarding':
+        // The dashboard carries the terms / exit banners for active gardeners.
+        setState(() => _idx = 0);
+        return;
+      case 'terms':
+        page = const TermsScreen();
+      case 'exit':
+        page = const ExitScreen();
+      case 'grievance':
+        final id = int.tryParse(data['grievance_id']?.toString() ?? '');
+        page = id != null ? GrievanceDetailScreen(id: id) : const HelpScreen();
+      case 'sos':
+        page = const HelpScreen();
+      case 'attendance':
+        page = const AttendanceScreen();
+      case 'my_tools':
+        page = const MyToolsScreen();
+    }
+    if (page != null) Navigator.push(context, MaterialPageRoute(builder: (_) => page!));
   }
 
   void _onLoggedOut() => signOutToRoot(context);

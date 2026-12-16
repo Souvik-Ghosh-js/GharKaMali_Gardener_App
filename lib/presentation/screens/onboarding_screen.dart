@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../data/services/api_service.dart';
 import '../../data/services/device_location.dart';
+import '../../data/services/push_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'engagement_onboarding_screen.dart';
@@ -31,6 +34,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   String? _error;
   String _lang = 'en';
   String? _busyKey;
+  StreamSubscription<Map<String, dynamic>>? _pushSub;
 
   String _t(String en, String hi) => _lang == 'hi' ? hi : en;
 
@@ -45,6 +49,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   void initState() {
     super.initState();
     _load();
+    // Status, kit, refund and document-review pushes refresh the checklist.
+    _pushSub = PushService.instance.foregroundMessages.listen((d) {
+      final screen = d['screen']?.toString();
+      if (screen == 'onboarding' || screen == 'engagement' || screen == 'terms') _load(quiet: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _pushSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _load({bool quiet = false}) async {

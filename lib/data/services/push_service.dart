@@ -46,6 +46,16 @@ class PushService {
   /// 'engagement' / data.type == 'model_switch') open the Pay Model screen.
   VoidCallback? onOpenEngagement;
 
+  /// Registered by the home shell: opens the screen named by data.screen
+  /// (terms, onboarding, exit, grievance, sos, attendance, my_tools,
+  /// earnings, statements) with the push payload.
+  void Function(String screen, Map<String, dynamic> data)? onOpenScreen;
+
+  static const Set<String> _shellScreens = {
+    'terms', 'onboarding', 'exit', 'grievance', 'sos',
+    'attendance', 'my_tools', 'earnings', 'statements',
+  };
+
   final StreamController<Map<String, dynamic>> _foreground = StreamController.broadcast();
 
   /// data payloads of pushes received while the app is open — open screens
@@ -201,8 +211,22 @@ class PushService {
       return;
     }
 
+    // Engagement status changes and onboarding fees share screen 'engagement'
+    // with model switches but belong on the onboarding/dashboard view.
+    var screen = data['screen']?.toString() ?? '';
+    if (type == 'engagement_status' || type == 'fee') screen = 'onboarding';
+    if (_shellScreens.contains(screen)) {
+      if (onOpenScreen != null) {
+        gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
+        onOpenScreen!.call(screen, data);
+      } else {
+        _pendingTap = data; // cold start — replay once the home shell registers
+      }
+      return;
+    }
+
     // Pay-model switch requested / approved / on hold / applied → Pay Model.
-    if (data['screen']?.toString() == 'engagement' || type == 'model_switch') {
+    if (screen == 'engagement' || type == 'model_switch') {
       if (onOpenEngagement != null) {
         gkmNavigatorKey.currentState?.popUntil((r) => r.isFirst);
         onOpenEngagement!.call();
