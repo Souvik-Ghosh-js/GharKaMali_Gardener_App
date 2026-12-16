@@ -9,6 +9,8 @@ import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'my_ratings_screen.dart';
 import 'pay_model_screen.dart';
+import 'support_screens.dart';
+import 'terms_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final VoidCallback onLoggedOut;
@@ -29,6 +31,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _bankNameCtrl    = TextEditingController();
   final _bankAccountCtrl = TextEditingController();
   final _bankIfscCtrl    = TextEditingController();
+  final _upiCtrl         = TextEditingController();
 
   @override
   void initState() {
@@ -43,6 +46,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _bankNameCtrl.dispose();
     _bankAccountCtrl.dispose();
     _bankIfscCtrl.dispose();
+    _upiCtrl.dispose();
     super.dispose();
   }
 
@@ -58,6 +62,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _bankNameCtrl.text    = gp['bank_name'] ?? '';
         _bankAccountCtrl.text = gp['bank_account'] ?? '';
         _bankIfscCtrl.text    = gp['bank_ifsc'] ?? '';
+        _upiCtrl.text         = gp['upi_id'] ?? '';
         setState(() => _loading = false);
       }
     } catch (_) {
@@ -119,6 +124,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'bank_name': _bankNameCtrl.text,
         'bank_account': _bankAccountCtrl.text,
         'bank_ifsc': _bankIfscCtrl.text,
+        if (_upiCtrl.text.trim().isNotEmpty) 'upi_id': _upiCtrl.text.trim(),
       });
       await _load();
       if (mounted) {
@@ -319,6 +325,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ).animate().fadeIn(delay: 30.ms),
                   const SizedBox(height: 12),
 
+                  // Terms copy, help / SOS / grievances, resignation.
+                  MenuTile(
+                    icon: Icons.gavel_rounded, color: AppColors.earth,
+                    title: 'My Terms', subtitle: 'The terms you accepted · open your copy',
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TermsScreen(
+                        viewOnly: true, initialLang: gp['preferred_language']?.toString()))),
+                  ),
+                  const SizedBox(height: 12),
+                  MenuTile(
+                    icon: Icons.sos_rounded, color: AppColors.error,
+                    title: 'Help & SOS', subtitle: 'SOS, call ops, grievances',
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpScreen())),
+                  ),
+                  const SizedBox(height: 12),
+                  MenuTile(
+                    icon: Icons.exit_to_app_rounded, color: AppColors.textMuted,
+                    title: 'Resignation', subtitle: 'Notice period, resign or withdraw',
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ExitScreen())),
+                  ),
+                  const SizedBox(height: 12),
+
                   // Zones
                   if (zones.isNotEmpty) ...[
                     PremiumCard(
@@ -489,7 +516,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           _EditField(label: 'Account Number', controller: _bankAccountCtrl, keyboardType: TextInputType.number),
                           const SizedBox(height: 12),
                           _EditField(label: 'IFSC Code', controller: _bankIfscCtrl),
+                          const SizedBox(height: 12),
+                          _EditField(label: 'UPI ID (optional)', controller: _upiCtrl, hint: 'name@bank'),
                         ] else ...[
+                          if ((gp['upi_id'] ?? '').toString().isNotEmpty)
+                            _BankRow(label: 'UPI', value: gp['upi_id'].toString()),
                           if ((gp['bank_name'] ?? '').isNotEmpty) ...[
                             _BankRow(label: 'Bank', value: gp['bank_name'].toString()),
                             _BankRow(label: 'Account', value: _maskAccount(gp['bank_account']?.toString() ?? '')),
