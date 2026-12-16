@@ -26,6 +26,7 @@ class MyToolsScreen extends StatefulWidget {
 class _MyToolsScreenState extends State<MyToolsScreen> {
   final _api = ApiService();
   List<Map<String, dynamic>> _allocations = [];
+  List<Map<String, dynamic>> _requests = [];
   bool _loading = true;
   /// Allocation ids with an acknowledge call in flight.
   final Set<int> _acking = {};
@@ -40,6 +41,8 @@ class _MyToolsScreenState extends State<MyToolsScreen> {
     try {
       final rows = await _api.getMyAssets();
       if (mounted) setState(() { _allocations = rows; _loading = false; });
+      final reqs = await _api.getToolRequests();
+      if (mounted) setState(() => _requests = reqs);
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -76,16 +79,55 @@ class _MyToolsScreenState extends State<MyToolsScreen> {
     }
   }
 
-  Future<void> _openRequestSheet() async {
+  Future<void> _openRequestSheet({Map<String, dynamic>? replaces}) async {
     final submitted = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const _RequestToolSheet(),
+      builder: (_) => _RequestToolSheet(replaces: replaces),
     );
     if (submitted == true && mounted) {
       showAppToast(context, 'Request sent to your supervisor', isSuccess: true);
+      _load();
     }
+  }
+
+  static const _requestStatus = <String, (String, Color)>{
+    'pending': ('Waiting for review', AppColors.warning),
+    'approved': ('Approved', AppColors.info),
+    'rejected': ('Rejected', AppColors.error),
+    'fulfilled': ('Issued', AppColors.success),
+  };
+
+  Widget _requestsCard() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 12),
+      child: PremiumCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const FieldLabel('My tool requests'),
+        const SizedBox(height: 8),
+        for (final r in _requests)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${r['note'] ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.text)),
+                Text([
+                  if ((r['category'] ?? '').toString().isNotEmpty) '${r['category']}',
+                  if (r['replaces_allocation_id'] != null) 'replacement',
+                  _fmtDate(r['created_at']),
+                ].join(' · '), style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+                if ((r['review_note'] ?? '').toString().isNotEmpty)
+                  Text('${r['review_note']}', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.text2)),
+              ])),
+              const SizedBox(width: 8),
+              Text(_requestStatus[r['status']]?.$1 ?? '${r['status'] ?? ''}',
+                  style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w700,
+                      color: _requestStatus[r['status']]?.$2 ?? AppColors.textMuted)),
+            ]),
+          ),
+      ])),
+    );
   }
 
   // ── Formatting ──────────────────────────────────────────────────────────────
@@ -127,6 +169,7 @@ class _MyToolsScreenState extends State<MyToolsScreen> {
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
+                  if (!_loading && _requests.isNotEmpty) _requestsCard(),
                   if (_loading) ...[
                     const SkeletonCard(), const SkeletonCard(), const SkeletonCard(),
                   ] else if (_allocations.isEmpty)
@@ -315,14 +358,24 @@ class _MyToolsScreenState extends State<MyToolsScreen> {
                     style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.success)),
               ]),
             ),
-          GkmButton(
-            label: 'Report Issue',
-            icon: Icons.report_problem_rounded,
-            height: 42,
-            outline: true,
-            danger: true,
-            onTap: () => _openReportSheet(al),
-          ),
+          Row(children: [
+            Expanded(child: GkmButton(
+              label: 'Report Issue',
+              icon: Icons.report_problem_rounded,
+              height: 42,
+              outline: true,
+              danger: true,
+              onTap: () => _openReportSheet(al),
+            )),
+            const SizedBox(width: 8),
+            Expanded(child: GkmButton(
+              label: 'Replacement',
+              icon: Icons.autorenew_rounded,
+              height: 42,
+              outline: true,
+              onTap: () => _openRequestSheet(replaces: al),
+            )),
+          ]),
         ]),
       ),
     );
@@ -412,7 +465,9 @@ class _ReportToolIssueSheetState extends State<_ReportToolIssueSheet> {
 
 // ── REQUEST A TOOL SHEET ─────────────────────────────────────────────────────
 class _RequestToolSheet extends StatefulWidget {
-  const _RequestToolSheet();
+  /// The allocation being replaced (worn out / broken), if any.
+  final Map<String, dynamic>? replaces;
+  const _RequestToolSheet({this.replaces});
   @override State<_RequestToolSheet> createState() => _RequestToolSheetState();
 }
 class _RequestToolSheetState extends State<_RequestToolSheet> {
@@ -434,6 +489,7 @@ class _RequestToolSheetState extends State<_RequestToolSheet> {
       await _api.requestTool(
         category: _categoryCtrl.text.trim(),
         note: _noteCtrl.text.trim(),
+        replacesAllocationId: int.tryParse('${widget.replaces?['id'] ?? ''}'),
       );
       if (mounted) Navigator.pop(context, true);
     } on ApiException catch (e) {
@@ -446,8 +502,10 @@ class _RequestToolSheetState extends State<_RequestToolSheet> {
   @override
   Widget build(BuildContext context) {
     return _ToolSheetScaffold(
-      title: 'Request a Tool',
-      subtitle: 'Ask your supervisor for a new or replacement tool.',
+      title: widget.replaces != null ? 'Request a Replacement' : 'Request a Tool',
+      subtitle: widget.replaces != null
+          ? 'Replacing ${(widget.replaces!['asset'] is Map ? widget.replaces!['asset']['name'] : null) ?? 'this tool'}. Say what is wrong with it.'
+          : 'Ask your supervisor for a new or replacement tool.',
       children: [
         Text('CATEGORY (OPTIONAL)', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
         const SizedBox(height: 8),

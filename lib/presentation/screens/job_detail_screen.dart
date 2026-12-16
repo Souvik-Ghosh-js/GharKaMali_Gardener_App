@@ -9,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../data/services/api_service.dart';
+import '../../data/services/device_location.dart';
 import '../../data/services/push_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -37,6 +38,9 @@ const Map<String, String> kEscalationTypeLabels = {
   'material_required': 'Material Required',
   'customer_complaint': 'Customer Complaint',
   'need_assistance': 'Need Assistance',
+  'unsafe_situation': 'Unsafe Situation',
+  'harassment': 'Harassment',
+  'customer_misbehaviour': 'Customer Misbehaviour',
 };
 
 /// Human-readable labels for customer add-on request categories (backend enum).
@@ -63,11 +67,23 @@ const Map<String, String> kMaterialTypeLabels = {
   'other': 'Other',
 };
 
-/// Three-state checklist statuses accepted by the backend, with labels.
+/// Checklist statuses accepted by the backend, with labels. 'recommended'
+/// is offered on the paid pest-control treatment item.
 const Map<String, String> kChecklistStatusLabels = {
   'done': 'Done',
   'not_required': 'Not Required',
   'no': 'No',
+  'recommended': 'Recommended',
+};
+
+/// One overall plant-health category per visit (backend enum).
+const Map<String, String> kPlantHealthCategoryLabels = {
+  'excellent': 'Excellent',
+  'good': 'Good',
+  'needs_attention': 'Needs attention',
+  'pest_disease_suspected': 'Pest / disease suspected',
+  'critical': 'Critical',
+  'not_assessable': 'Cannot assess',
 };
 
 String _ymd(DateTime d) =>
@@ -109,6 +125,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   final Map<String, String> _checkStatus = {};
   /// Optional per-item note (especially for 'no'): key → note.
   final Map<String, String> _checkNote = {};
+  /// Material details for 'done' items that collect them: key → details.
+  final Map<String, Map<String, dynamic>> _checkDetails = {};
   final _nextActionCtrl = TextEditingController();
   DateTime? _nextActionDate;
   bool _checklistLocked = false;
@@ -347,6 +365,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           if (kChecklistStatusLabels.containsKey(status)) _checkStatus[key] = status!;
           final note = it['note']?.toString();
           if (note != null && note.isNotEmpty) _checkNote[key] = note;
+          if (it['details'] is Map) _checkDetails[key] = Map<String, dynamic>.from(it['details']);
         }
         final na = saved['next_action']?.toString();
         if (na != null && na.isNotEmpty) _nextActionCtrl.text = na;
@@ -377,11 +396,18 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       final status = _checkStatus[key];
       if (key.isEmpty || status == null) continue;
       final note = (_checkNote[key] ?? '').trim();
+      final details = it['details'] == true && status == 'done'
+          ? (Map<String, dynamic>.from(_checkDetails[key] ?? const {})..removeWhere((_, v) => v == null || '$v'.trim().isEmpty))
+          : const <String, dynamic>{};
       items.add({
         'key': key,
         'label': (it['label'] ?? key).toString(),
         'status': status,
         if (note.isNotEmpty) 'note': note,
+        if (details.isNotEmpty) 'details': {
+          ...details,
+          if (it['material_type'] != null && details['material_type'] == null) 'material_type': it['material_type'],
+        },
       });
     }
     if (items.isEmpty) {
@@ -441,14 +467,23 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         permission = await Geolocator.requestPermission();
       }
       if (permission == LocationPermission.deniedForever || permission == LocationPermission.denied) {
+        _reportGps('denied');
         if (mounted) showAppToast(context, 'Location permission is required for tracking', isError: true);
         return;
       }
 
       _locTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+        final fix = await currentFix();
+        if (fix.position == null) {
+          if (fix.problem == GpsProblem.off) _reportGps('off');
+          if (fix.problem == GpsProblem.denied) _reportGps('denied');
+          return;
+        }
+        if (_gpsReported != null) _reportGps('on');
         try {
-          final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
-          await _api.updateLocation(pos.latitude, pos.longitude, bookingId: widget.jobId);
+          await _api.updateLocation(fix.latitude!, fix.longitude!,
+              bookingId: widget.jobId, accuracyM: fix.accuracy, speedMps: fix.speed,
+              isMocked: fix.isMocked, recordedAt: fix.position!.timestamp);
         } catch (_) {}
       });
     } else if (!active) {
@@ -456,32 +491,34 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
   }
 
-  /// Best-effort current GPS fix; null when permission is denied or it times out.
-  Future<Position?> _currentPosition() async {
-    try {
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return null;
-      return await Geolocator
-          .getCurrentPosition(desiredAccuracy: LocationAccuracy.high)
-          .timeout(const Duration(seconds: 8));
-    } catch (_) {
-      return null;
-    }
+  /// Last GPS problem told to ops for this visit (null = none reported).
+  String? _gpsReported;
+
+  /// Tells ops GPS is off/denied (the visit goes to manual review) or back
+  /// on — once per change.
+  void _reportGps(String status) {
+    if (_gpsReported == status || (status == 'on' && _gpsReported == null)) return;
+    _gpsReported = status == 'on' ? null : status;
+    _api.reportGpsStatus(widget.jobId, status).catchError((_) {});
+  }
+
+  /// Best-effort current GPS fix (reports off/denied GPS to ops).
+  Future<GpsFix> _fix() async {
+    final fix = await currentFix();
+    if (fix.problem == GpsProblem.off) _reportGps('off');
+    if (fix.problem == GpsProblem.denied) _reportGps('denied');
+    return fix;
   }
 
   Future<void> _updateStatus(String newStatus) async {
     setState(() => _acting = true);
     HapticFeedback.mediumImpact();
     // Send current GPS with 'arrived' (and 'completed' — see _completeJob).
-    Position? pos;
-    if (newStatus == 'arrived') pos = await _currentPosition();
+    final GpsFix? fix = newStatus == 'arrived' ? await _fix() : null;
     try {
       await _api.updateBookingStatus(
         bookingId: widget.jobId, status: newStatus,
-        latitude: pos?.latitude, longitude: pos?.longitude,
+        latitude: fix?.latitude, longitude: fix?.longitude, accuracyM: fix?.accuracy,
       );
       await _load(quiet: true);
       if (mounted) showAppToast(context,
@@ -677,8 +714,10 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       return;
     }
     setState(() => _acting = true);
+    final fix = await _fix();
     try {
-      await _api.verifyVisitOtp(widget.jobId, otp);
+      await _api.verifyVisitOtp(widget.jobId, otp,
+          latitude: fix.latitude, longitude: fix.longitude, accuracyM: fix.accuracy);
       await _load(quiet: true);
       if (mounted) showAppToast(context, 'OTP verified! Visit started', isSuccess: true);
     } on ApiException catch (e) {
@@ -703,7 +742,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       return;
     }
     setState(() => _acting = true);
-    final pos = await _currentPosition();
+    final fix = await _fix();
     // Legacy checklist_done field: labels of the tasks marked Done.
     final checklistDone = _checkStatus.entries
         .where((e) => e.value == 'done')
@@ -714,7 +753,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         bookingId: widget.jobId, status: 'completed',
         notes: _notesCtrl.text.isNotEmpty ? _notesCtrl.text : null,
         checklistDone: checklistDone,
-        latitude: pos?.latitude, longitude: pos?.longitude,
+        latitude: fix.latitude, longitude: fix.longitude, accuracyM: fix.accuracy,
       );
       await _load(quiet: true);
       if (mounted) showAppToast(context, 'Job completed! Excellent work', isSuccess: true);
@@ -762,11 +801,12 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
 
   Future<void> _uploadPendingPhoto(_PendingPhoto p) async {
     if (mounted) setState(() { p.uploading = true; p.failed = false; });
-    final pos = await _currentPosition();
+    final fix = await _fix();
     try {
       final created = await _api.uploadVisitPhoto(
         bookingId: widget.jobId, photo: p.file, type: p.type,
-        latitude: pos?.latitude, longitude: pos?.longitude,
+        latitude: fix.latitude, longitude: fix.longitude, accuracyM: fix.accuracy,
+        takenAt: p.takenAt,
       );
       if (!mounted) return;
       setState(() {
@@ -781,6 +821,31 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       if (!mounted) return;
       setState(() { p.uploading = false; p.failed = true; });
       showAppToast(context, 'Photo upload failed — tap the photo to retry', isError: true);
+    }
+  }
+
+  Future<void> _deletePhoto(Map<String, dynamic> photo) async {
+    final id = int.tryParse('${photo['id']}');
+    if (id == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Remove this photo?', style: GoogleFonts.poppins(fontWeight: FontWeight.w700)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Remove', style: TextStyle(color: AppColors.error, fontWeight: FontWeight.w700))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await _api.deleteVisitPhoto(widget.jobId, id);
+      if (!mounted) return;
+      setState(() { for (final l in _photos.values) { l.removeWhere((p) => '${p['id']}' == '$id'); } });
+    } on ApiException catch (e) {
+      if (mounted) showAppToast(context, e.message, isError: true);
     }
   }
 
@@ -809,6 +874,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
       items: _checklistItems.isNotEmpty ? _checklistItems : List<Map<String, dynamic>>.from(_fallbackChecklist),
       statuses: _checkStatus,
       notes: _checkNote,
+      details: _checkDetails,
+      pestControl: _pestControl,
       nextActionCtrl: _nextActionCtrl,
       nextActionDate: _nextActionDate,
       onNextActionDate: (d) => _nextActionDate = d,
@@ -1369,6 +1436,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           pending: _pending.where((p) => p.type == 'before').toList(),
           onAdd: () => _addVisitPhoto('before'),
           onRetry: _uploadPendingPhoto,
+          onDelete: _deletePhoto,
         ),
         if (!arrivedOnly) ...[
           const SizedBox(height: 14),
@@ -1378,6 +1446,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
             pending: _pending.where((p) => p.type == 'after').toList(),
             onAdd: () => _addVisitPhoto('after'),
             onRetry: _uploadPendingPhoto,
+            onDelete: _deletePhoto,
           ),
           const SizedBox(height: 14),
           _PhotoTypeSection(
@@ -1386,6 +1455,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
             pending: _pending.where((p) => p.type == 'problem').toList(),
             onAdd: () => _addVisitPhoto('problem'),
             onRetry: _uploadPendingPhoto,
+            onDelete: _deletePhoto,
           ),
         ],
       ]),
@@ -1479,7 +1549,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
 
     Color statusColor(String s) => s == 'done'
         ? AppColors.success
-        : s == 'not_required' ? AppColors.textMuted : AppColors.error;
+        : s == 'not_required' ? AppColors.textMuted
+        : s == 'recommended' ? AppColors.warning : AppColors.error;
     IconData statusIcon(String s) => s == 'done'
         ? Icons.check_circle_rounded
         : s == 'not_required' ? Icons.remove_circle_outline_rounded : Icons.cancel_rounded;
@@ -1573,6 +1644,7 @@ class _PendingPhoto {
   final String type;
   bool uploading = true;
   bool failed = false;
+  final DateTime takenAt = DateTime.now();
   _PendingPhoto(this.file, this.type);
 }
 
@@ -1583,9 +1655,11 @@ class _PhotoTypeSection extends StatelessWidget {
   final List<_PendingPhoto> pending;
   final VoidCallback onAdd;
   final void Function(_PendingPhoto) onRetry;
+  /// Long-press on an uploaded photo removes it (before the report locks).
+  final void Function(Map<String, dynamic>)? onDelete;
   const _PhotoTypeSection({
     required this.label, required this.uploaded, required this.pending,
-    required this.onAdd, required this.onRetry,
+    required this.onAdd, required this.onRetry, this.onDelete,
   });
 
   String? _url(Map<String, dynamic> p) =>
@@ -1605,12 +1679,15 @@ class _PhotoTypeSection extends StatelessWidget {
       Wrap(spacing: 8, runSpacing: 8, children: [
         ...uploaded.map((p) {
           final url = _url(p);
-          return _thumbFrame(
-            border: AppColors.forest,
-            child: url != null
-                ? Image.network(url, fit: BoxFit.cover, width: 72, height: 72,
-                    errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_rounded, size: 20, color: AppColors.textFaint))
-                : const Icon(Icons.photo_rounded, size: 20, color: AppColors.textFaint),
+          return GestureDetector(
+            onLongPress: onDelete == null ? null : () => onDelete!(p),
+            child: _thumbFrame(
+              border: AppColors.forest,
+              child: url != null
+                  ? Image.network(url, fit: BoxFit.cover, width: 72, height: 72,
+                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_rounded, size: 20, color: AppColors.textFaint))
+                  : const Icon(Icons.photo_rounded, size: 20, color: AppColors.textFaint),
+            ),
           );
         }),
         ...pending.map((p) => GestureDetector(
@@ -1967,6 +2044,8 @@ class _ChecklistSheet extends StatefulWidget {
   final List<Map<String, dynamic>> items;
   final Map<String, String> statuses; // shared with the screen — key → status
   final Map<String, String> notes;    // shared with the screen — key → note
+  final Map<String, Map<String, dynamic>> details; // shared — key → material details
+  final Map<String, dynamic>? pestControl;
   final TextEditingController nextActionCtrl;
   final DateTime? nextActionDate;
   final ValueChanged<DateTime?> onNextActionDate;
@@ -1975,6 +2054,7 @@ class _ChecklistSheet extends StatefulWidget {
   final Future<bool> Function() onSave;
   const _ChecklistSheet({
     required this.items, required this.statuses, required this.notes,
+    required this.details, this.pestControl,
     required this.nextActionCtrl, required this.nextActionDate,
     required this.onNextActionDate, required this.readOnly,
     required this.lockedByAdmin, required this.onSave,
@@ -1991,7 +2071,32 @@ class _ChecklistSheetState extends State<_ChecklistSheet> {
     'done': AppColors.success,
     'not_required': AppColors.sage,
     'no': AppColors.error,
+    'recommended': AppColors.warning,
   };
+
+  /// Answers offered for an item: its server `options`, else the standard
+  /// three. A paid treatment that was not bought can't be marked Done.
+  List<String> _optionsFor(Map<String, dynamic> item) {
+    final raw = item['options'];
+    var opts = raw is List
+        ? raw.map((e) => '$e').where(kChecklistStatusLabels.containsKey).toList()
+        : <String>['done', 'not_required', 'no'];
+    if (opts.isEmpty) opts = ['done', 'not_required', 'no'];
+    if (item['paid'] == true && item['enabled'] == false) opts = opts.where((o) => o != 'done').toList();
+    return opts;
+  }
+
+  Widget _detailField(String key, String field, String hint, {TextInputType? type}) {
+    final d = widget.details.putIfAbsent(key, () => <String, dynamic>{});
+    return TextFormField(
+      initialValue: d[field]?.toString() ?? '',
+      readOnly: widget.readOnly,
+      keyboardType: type,
+      style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2),
+      decoration: InputDecoration(hintText: hint, isDense: true),
+      onChanged: (v) => d[field] = type == null ? v : (num.tryParse(v) ?? v),
+    );
+  }
 
   @override
   void initState() {
@@ -2078,13 +2183,17 @@ class _ChecklistSheetState extends State<_ChecklistSheet> {
           ? (widget.lockedByAdmin
               ? 'This report is locked. Ask your supervisor to reopen it.'
               : 'Read-only — the visit is completed.')
-          : 'Mark each task: Done, Not Required, or No.',
+          : 'Mark each task. Pest inspection is part of every visit.',
       children: [
         ...widget.items.map((item) {
           final key = (item['key'] ?? item['label'] ?? '').toString();
           final label = (item['label'] ?? key).toString();
           final status = widget.statuses[key];
           final noteOpen = _noteOpen.contains(key) || (widget.notes[key] ?? '').isNotEmpty;
+          final isInspection = key == 'pest_inspection';
+          final unpaidTreatment = item['paid'] == true && item['enabled'] == false;
+          final paidTreatment = item['paid'] == true && item['enabled'] == true;
+          final showDetails = item['details'] == true && status == 'done';
           return Container(
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.all(12),
@@ -2111,8 +2220,31 @@ class _ChecklistSheetState extends State<_ChecklistSheet> {
                         size: 17, color: noteOpen ? AppColors.forest : AppColors.textFaint),
                   ),
               ]),
+              if (isInspection)
+                Text('Part of every visit — check all plants for pests.',
+                    style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+              if (unpaidTreatment)
+                Text('Treatment is a paid service and is not booked on this visit. If you find pests, mark Recommended.',
+                    style: GoogleFonts.poppins(fontSize: 11, color: AppColors.warning)),
+              if (paidTreatment)
+                Text('Paid treatment booked${widget.pestControl?['addon'] is Map ? ' (${widget.pestControl!['addon']['name']})' : ''}.',
+                    style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.success)),
               const SizedBox(height: 8),
-              Row(children: kChecklistStatusLabels.keys.map((s) => _statusChip(key, s)).toList()),
+              Row(children: _optionsFor(item).map((s) => _statusChip(key, s)).toList()),
+              if (showDetails) ...[
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(flex: 4, child: _detailField(key, 'material', 'Material used')),
+                  const SizedBox(width: 6),
+                  Expanded(flex: 2, child: _detailField(key, 'quantity', 'Qty', type: const TextInputType.numberWithOptions(decimal: true))),
+                  const SizedBox(width: 6),
+                  Expanded(flex: 2, child: _detailField(key, 'unit', 'Unit')),
+                ]),
+                if (item['material_type'] == 'pest_control') ...[
+                  const SizedBox(height: 6),
+                  _detailField(key, 'area_treated', 'Area treated (e.g. balcony, 12 pots)'),
+                ],
+              ],
               if (noteOpen) ...[
                 const SizedBox(height: 8),
                 widget.readOnly
@@ -2191,6 +2323,7 @@ class _HealthSheetState extends State<_HealthSheet> {
   final _picker = ImagePicker();
   final _remarksCtrl = TextEditingController();
   final Set<String> _conditions = {};
+  String? _overall;
   XFile? _photo;
   bool _submitting = false;
 
@@ -2203,20 +2336,23 @@ class _HealthSheetState extends State<_HealthSheet> {
   }
 
   Future<void> _submit() async {
-    if (_conditions.isEmpty) {
-      showAppToast(context, 'Select at least one condition', isError: true);
+    if (_overall == null && _conditions.isEmpty) {
+      showAppToast(context, 'Choose the overall plant health', isError: true);
       return;
     }
     setState(() => _submitting = true);
     try {
       String? photoUrl;
       if (_photo != null) {
+        final fix = await currentFix();
         final created = await _api.uploadVisitPhoto(
-            bookingId: widget.bookingId, photo: _photo!, type: 'health');
+            bookingId: widget.bookingId, photo: _photo!, type: 'health',
+            latitude: fix.latitude, longitude: fix.longitude, accuracyM: fix.accuracy);
         photoUrl = (created['url'] ?? created['photo_url'] ?? created['image_url'])?.toString();
       }
       await _api.submitHealthReport(
         widget.bookingId,
+        overallCategory: _overall,
         conditions: _conditions.toList(),
         remarks: _remarksCtrl.text.trim(),
         photoUrl: photoUrl,
@@ -2233,8 +2369,28 @@ class _HealthSheetState extends State<_HealthSheet> {
   Widget build(BuildContext context) {
     return _SheetScaffold(
       title: 'Plant Health',
-      subtitle: 'Select all conditions that apply to this garden.',
+      subtitle: 'Overall health, then any symptoms you saw.',
       children: [
+        Text('OVERALL', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8, runSpacing: 8,
+          children: kPlantHealthCategoryLabels.entries.map((e) {
+            final selected = _overall == e.key;
+            return ChoiceChip(
+              label: Text(e.value, style: GoogleFonts.poppins(fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500, color: selected ? Colors.white : AppColors.text2)),
+              selected: selected,
+              selectedColor: AppColors.forest,
+              backgroundColor: AppColors.bgSubtle,
+              showCheckmark: false,
+              onSelected: (_) => setState(() => _overall = selected ? null : e.key),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+        Text('SYMPTOMS (OPTIONAL)', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8)),
+        const SizedBox(height: 8),
         Wrap(
           spacing: 8, runSpacing: 8,
           children: kHealthConditionLabels.entries.map((e) {
@@ -2343,6 +2499,8 @@ class _MaterialsSheetState extends State<_MaterialsSheet> {
         // Visit report spec §5: compost/fertilizer service history.
         if (r.materialType != null) 'material_type': r.materialType,
         if (r.nextDue != null) 'next_due_date': _ymd(r.nextDue!),
+        if (r.area.text.trim().isNotEmpty) 'area_treated': r.area.text.trim(),
+        if (r.note.text.trim().isNotEmpty) 'note': r.note.text.trim(),
       });
     }
     if (items.isEmpty) {
@@ -2496,6 +2654,20 @@ class _MaterialsSheetState extends State<_MaterialsSheet> {
                   ),
                 )),
               ]),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(child: TextField(
+                  controller: r.area,
+                  style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2),
+                  decoration: const InputDecoration(hintText: 'Area treated (optional)', isDense: true),
+                )),
+                const SizedBox(width: 8),
+                Expanded(child: TextField(
+                  controller: r.note,
+                  style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2),
+                  decoration: const InputDecoration(hintText: 'Note (optional)', isDense: true),
+                )),
+              ]),
             ]),
           );
         }),
@@ -2521,11 +2693,13 @@ class _MaterialRowCtrl {
   final item = TextEditingController();
   final qty = TextEditingController();
   final unit = TextEditingController();
+  final area = TextEditingController();
+  final note = TextEditingController();
   /// Backend enum (compost, vermicompost, …) — optional.
   String? materialType;
   /// When this material is due again — optional.
   DateTime? nextDue;
-  void dispose() { item.dispose(); qty.dispose(); unit.dispose(); }
+  void dispose() { item.dispose(); qty.dispose(); unit.dispose(); area.dispose(); note.dispose(); }
 }
 
 // ── SUGGEST SERVICE (LEAD) SHEET ─────────────────────────────────────────────
