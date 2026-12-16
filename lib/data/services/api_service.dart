@@ -424,6 +424,17 @@ class ApiService {
   Future<List<Map<String, dynamic>>> getReferrals() async =>
       _list(await _req('GET', '/gardener/referrals'));
 
+  /// Same list plus the live bonus amounts: { program: { month1_paise,
+  /// month6_paise, total_paise, m1_days, m6_months, window_months }, rows }.
+  Future<Map<String, dynamic>> getReferralProgram() async {
+    final res = await _reqFull('GET', '/gardener/referrals');
+    final rows = res['data'] is List
+        ? (res['data'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+    final program = res['program'] is Map ? Map<String, dynamic>.from(res['program'] as Map) : <String, dynamic>{};
+    return {'program': program, 'rows': rows};
+  }
+
   // ── RATINGS, WARNINGS & APPEALS (policy v1.1 §8) ──────────────────────────
   /// 90-day average, active warning, recent ratings, rating deductions and
   /// appeals: { average, count, window_days, min_ratings, warn_threshold,

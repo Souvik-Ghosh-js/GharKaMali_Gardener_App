@@ -776,6 +776,7 @@ class ReferralsScreen extends StatefulWidget {
 
 class _ReferralsScreenState extends State<ReferralsScreen> {
   List<Map<String, dynamic>> _rows = [];
+  Map<String, dynamic> _program = {};
   bool _loading = true;
 
   @override
@@ -787,8 +788,14 @@ class _ReferralsScreenState extends State<ReferralsScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final r = await ApiService().getReferrals();
-      if (mounted) setState(() { _rows = r; _loading = false; });
+      final r = await ApiService().getReferralProgram();
+      if (mounted) {
+        setState(() {
+          _rows = (r['rows'] as List).cast<Map<String, dynamic>>();
+          _program = (r['program'] as Map<String, dynamic>?) ?? {};
+          _loading = false;
+        });
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -824,6 +831,24 @@ class _ReferralsScreenState extends State<ReferralsScreen> {
                   ])),
                   const SizedBox(height: 14),
                 ],
+                if (_program['month1_paise'] is num && _program['month6_paise'] is num) ...[
+                  PremiumCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      const Icon(Icons.card_giftcard_rounded, color: AppColors.forest),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text('Earn up to ${formatPaise(_program['total_paise'] ?? ((_program['month1_paise'] as num) + (_program['month6_paise'] as num)))} per referral',
+                          style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text))),
+                    ]),
+                    const SizedBox(height: 8),
+                    Text('${formatPaise(_program['month1_paise'] as num)} after your referral completes ${_program['m1_days'] ?? 30} days from their first job.',
+                        style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2)),
+                    const SizedBox(height: 4),
+                    Text('${formatPaise(_program['month6_paise'] as num)} more after ${_program['m6_months'] ?? 6} successful months'
+                        '${_program['window_months'] != null ? ' within ${_program['window_months']} months of joining' : ''}.',
+                        style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2)),
+                  ])),
+                  const SizedBox(height: 14),
+                ],
                 if (_loading)
                   const SkeletonCard()
                 else if (_rows.isEmpty)
@@ -840,11 +865,16 @@ class _ReferralsScreenState extends State<ReferralsScreen> {
                       const SizedBox(height: 6),
                       Text('Successful months: ${r['successful_months'] ?? 0}',
                           style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2)),
-                      Row(children: [
-                        _paidChip('Month 1 bonus', r['m1_paid'] == true),
-                        const SizedBox(width: 8),
-                        _paidChip('Month 6 bonus', r['m6_paid'] == true),
+                      Wrap(spacing: 8, children: [
+                        _paidChip(_bonusLabel('Month 1 bonus', r['month1_paise']), r['m1_paid'] == true),
+                        _paidChip(_bonusLabel('Month 6 bonus', r['month6_paise']), r['m6_paid'] == true),
                       ]),
+                      if (r['earned_paise'] is num && (r['earned_paise'] as num) > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text('Earned so far: ${formatPaise(r['earned_paise'] as num)}',
+                              style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.success)),
+                        ),
                     ])),
                   ),
               ],
@@ -854,6 +884,9 @@ class _ReferralsScreenState extends State<ReferralsScreen> {
       ]),
     );
   }
+
+  String _bonusLabel(String label, dynamic paise) =>
+      paise is num ? '$label ${formatPaise(paise)}' : label;
 
   Widget _paidChip(String label, bool paid) => Container(
         margin: const EdgeInsets.only(top: 6),
