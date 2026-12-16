@@ -43,6 +43,7 @@ class AppColors {
       case 'completed':   return success.withOpacity(0.1);
       case 'cancelled':   return sage.withOpacity(0.12);
       case 'failed':      return error.withOpacity(0.1);
+      case 'customer_no_show': return earth.withValues(alpha: 0.14);
       default:            return sage.withOpacity(0.12);
     }
   }
@@ -56,6 +57,7 @@ class AppColors {
       case 'completed':   return const Color(0xFF14532D);
       case 'cancelled':   return const Color(0xFF6B7280);
       case 'failed':      return const Color(0xFF7F1D1D);
+      case 'customer_no_show': return const Color(0xFF6B4F2A);
       default:            return const Color(0xFF6B7280);
     }
   }

@@ -101,22 +101,37 @@ class _RootGate extends StatelessWidget {
     final auth = context.watch<AuthProvider>();
     if (auth.isLoading) return const _SplashScreen();
     if (!auth.isAuthed)  return LoginScreen(onLoggedIn: () => _goHome(context));
-    // Engagement gate: new gardeners pick a model + accept T&C before the app.
-    // Fails open to _HomeShell on any API error, so existing gardeners are
-    // never locked out.
-    return EngagementGate(homeBuilder: (_) => const _HomeShell());
+    // Engagement gate: new gardeners finish the onboarding checklist and
+    // existing ones re-accept changed terms before the app.
+    return EngagementGate(homeBuilder: (_) => const _HomeShell(), onLoggedOut: () => signOutToRoot(context));
   }
 
   void _goHome(BuildContext ctx) {
     Navigator.pushAndRemoveUntil(ctx,
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 400),
-        pageBuilder: (_, __, ___) => EngagementGate(homeBuilder: (_) => const _HomeShell()),
+        pageBuilder: (ctx, __, ___) => EngagementGate(homeBuilder: (_) => const _HomeShell(), onLoggedOut: () => signOutToRoot(ctx)),
         transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
       ),
       (_) => false,
     );
   }
+}
+
+/// Signs out and replaces the whole stack with the root gate (login).
+void signOutToRoot(BuildContext context) {
+  context.read<AuthProvider>().logout().then((_) {
+    final nav = gkmNavigatorKey.currentState;
+    if (nav == null) return;
+    nav.pushAndRemoveUntil(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 400),
+        pageBuilder: (_, __, ___) => const _RootGate(),
+        transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
+      ),
+      (_) => false,
+    );
+  });
 }
 
 // ── HOME SHELL ──────────────────────────────────────────────────────────────
@@ -159,19 +174,7 @@ class _HomeShellState extends State<_HomeShell> {
     super.dispose();
   }
 
-  void _onLoggedOut() {
-    context.read<AuthProvider>().logout().then((_) {
-      if (!mounted) return;
-      Navigator.pushAndRemoveUntil(context,
-        PageRouteBuilder(
-          transitionDuration: const Duration(milliseconds: 400),
-          pageBuilder: (_, __, ___) => const _RootGate(),
-          transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
-        ),
-        (_) => false,
-      );
-    });
-  }
+  void _onLoggedOut() => signOutToRoot(context);
 
   @override
   Widget build(BuildContext context) {

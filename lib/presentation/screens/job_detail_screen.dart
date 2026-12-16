@@ -94,6 +94,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   // ── Visit report state ─────────────────────────────────────────────────────
   List<Map<String, dynamic>> _checklistItems = [];
   bool _checklistLoading = false, _checklistLoaded = false;
+  /// { inspection_required, treatment_paid, treatment_source, addon, terms }.
+  Map<String, dynamic>? _pestControl;
 
   /// Three-state checklist responses (visit report module): key → status.
   final Map<String, String> _checkStatus = {};
@@ -228,9 +230,14 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     _checklistLoading = true;
     try {
       final type = _job?['booking_type']?.toString() == 'subscription' ? 'subscription' : 'ondemand';
-      final items = await _api.getChecklist(type);
+      final res = await _api.getChecklist(bookingId: widget.jobId, serviceType: type);
+      final raw = res['items'];
+      final items = raw is List
+          ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+          : <Map<String, dynamic>>[];
       if (mounted) setState(() {
         _checklistItems = items.isNotEmpty ? items : List<Map<String, dynamic>>.from(_fallbackChecklist);
+        _pestControl = res['pest_control'] is Map ? Map<String, dynamic>.from(res['pest_control']) : null;
         _checklistLoaded = true;
       });
     } catch (_) {

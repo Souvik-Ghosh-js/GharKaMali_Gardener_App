@@ -3,9 +3,148 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:lottie/lottie.dart';
 import '../theme/app_theme.dart';
+
+/// Booking statuses whose server value doesn't read well as a label.
+const Map<String, String> kStatusLabels = {
+  'customer_no_show': 'CUSTOMER NOT AVAILABLE',
+  'en_route': 'ON THE WAY',
+  'in_progress': 'IN PROGRESS',
+};
+
+/// Statuses that close a visit (nothing more for the gardener to do).
+const Set<String> kClosedStatuses = {'completed', 'cancelled', 'failed', 'customer_no_show'};
+
+/// Signed paise → "₹1,234" / "₹1,234.50" / "−₹50".
+String formatPaise(num paise) {
+  final rupees = paise.abs() / 100;
+  final whole = rupees.truncateToDouble() == rupees;
+  final s = whole
+      ? NumberFormat.decimalPattern('en_IN').format(rupees)
+      : NumberFormat('#,##,##0.00', 'en_IN').format(rupees);
+  return '${paise < 0 ? '−' : ''}₹$s';
+}
+
+num toNumber(dynamic v) {
+  if (v == null) return 0;
+  if (v is num) return v;
+  return num.tryParse(v.toString()) ?? 0;
+}
+
+/// 'YYYY-MM-DD…' → '16 Dec 2026' (or the raw text when it doesn't parse).
+String formatDate(dynamic raw, {String pattern = 'd MMM yyyy'}) {
+  final s = raw?.toString() ?? '';
+  if (s.isEmpty) return '—';
+  final d = DateTime.tryParse(s);
+  if (d == null) return s;
+  return DateFormat(pattern).format(s.length > 10 ? d.toLocal() : d);
+}
+
+/// Small labelled caption used above form fields and card sections.
+class FieldLabel extends StatelessWidget {
+  final String text;
+  const FieldLabel(this.text, {super.key});
+  @override
+  Widget build(BuildContext context) => Text(text.toUpperCase(),
+      style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.8));
+}
+
+/// Coloured notice box (info / warning / error tone).
+class NoticeBox extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color color;
+  final Widget? action;
+  const NoticeBox({super.key, required this.icon, required this.text, this.color = AppColors.earth, this.action});
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(text, style: GoogleFonts.poppins(fontSize: 12, color: AppColors.text2, height: 1.5)),
+          if (action != null) ...[const SizedBox(height: 8), action!],
+        ])),
+      ]),
+    );
+  }
+}
+
+/// Header with a back button and a title, for pushed screens.
+class BackHeader extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  const BackHeader({super.key, required this.title, this.subtitle, this.trailing});
+  @override
+  Widget build(BuildContext context) {
+    return GradientHeader(
+      bottomPadding: 20,
+      child: Row(children: [
+        GestureDetector(
+          onTap: () => Navigator.maybePop(context),
+          child: Container(
+            width: 38, height: 38,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
+            ),
+            child: const Icon(Icons.arrow_back_rounded, size: 20, color: Colors.white70),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: GoogleFonts.poppins(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white, letterSpacing: -0.3)),
+          if (subtitle != null)
+            Text(subtitle!, style: GoogleFonts.poppins(fontSize: 12, color: Colors.white60)),
+        ])),
+        if (trailing != null) trailing!,
+      ]),
+    );
+  }
+}
+
+/// A tappable row used for menu entries (icon, title, subtitle, chevron).
+class MenuTile extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title, subtitle;
+  final VoidCallback onTap;
+  final Widget? trailing;
+  const MenuTile({super.key, required this.icon, required this.color, required this.title,
+      required this.subtitle, required this.onTap, this.trailing});
+  @override
+  Widget build(BuildContext context) {
+    return PremiumCard(
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(children: [
+        Container(
+          width: 40, height: 40,
+          decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
+          child: Icon(icon, size: 20, color: color),
+        ),
+        const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
+          Text(subtitle, style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
+        ])),
+        trailing ?? const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
+      ]),
+    );
+  }
+}
 
 // ── STATUS BADGE ──────────────────────────────────────────────────────────────
 class StatusBadge extends StatelessWidget {
@@ -13,7 +152,7 @@ class StatusBadge extends StatelessWidget {
   final bool small;
   const StatusBadge(this.status, {super.key, this.small = false});
 
-  String get label => status.replaceAll('_', ' ').toUpperCase();
+  String get label => kStatusLabels[status] ?? status.replaceAll('_', ' ').toUpperCase();
 
   @override
   Widget build(BuildContext context) {

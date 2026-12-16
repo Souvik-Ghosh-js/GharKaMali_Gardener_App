@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../data/services/api_service.dart';
 import '../../data/services/attendance_fields.dart';
 import '../../data/services/auth_provider.dart';
+import '../../data/services/device_location.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'attendance_screen.dart';
@@ -16,7 +16,7 @@ import 'my_ratings_screen.dart';
 import 'my_tools_screen.dart';
 import 'notifications_screen.dart';
 import 'offers_screen.dart';
-import 'policy_earnings_screen.dart';
+import 'terms_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback? onJobsTap;
@@ -26,8 +26,11 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   final _api = ApiService();
   List<dynamic> _todayJobs = [];
-  Map<String, dynamic>? _earnings;
-  bool _loadingJobs = true, _loadingEarnings = true, _togglingAvail = false;
+  num? _monthPaise;
+  bool _loadingJobs = true, _togglingAvail = false;
+
+  // Onboarding state: terms re-acceptance banner (grace deadline), exit.
+  Map<String, dynamic> _onboarding = {};
 
   // Status buckets (computed from getJobs)
   int _cAssigned = 0, _cActive = 0, _cDoneToday = 0, _cUpcoming = 0;
@@ -43,8 +46,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() { super.initState(); _refresh(); }
 
   Future<void> _refresh() async {
-    setState(() { _loadingJobs = true; _loadingEarnings = true; _attLoading = true; });
-    await Future.wait([_loadJobs(), _loadEarnings(), _loadAttendance(), _loadOffers()]);
+    setState(() { _loadingJobs = true; _attLoading = true; });
+    await Future.wait([_loadJobs(), _loadEarnings(), _loadAttendance(), _loadOffers(), _loadOnboarding()]);
+  }
+
+  Future<void> _loadOnboarding() async {
+    try {
+      final c = await _api.getOnboarding();
+      if (mounted) setState(() => _onboarding = c);
+    } catch (_) {/* banner only */}
   }
 
   Future<void> _loadOffers() async {
@@ -78,7 +88,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         } else if (status == 'completed' && isToday) {
           doneToday++;
         }
-        if (isToday && !['cancelled', 'failed'].contains(status)) todayList.add(j);
+        if (isToday && !['cancelled', 'failed', 'customer_no_show'].contains(status)) todayList.add(j);
       }
 
       if (mounted) setState(() {
@@ -93,9 +103,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _loadEarnings() async {
     try {
-      final res = await _api.getEarnings('weekly');
-      if (mounted) setState(() { _earnings = res is Map<String,dynamic> ? res : {}; _loadingEarnings = false; });
-    } catch (_) { if (mounted) setState(() => _loadingEarnings = false); }
+      final res = await _api.getPolicyEarnings();
+      if (mounted) setState(() => _monthPaise = toNumber(res['total_paise']));
+    } catch (_) {/* stat only */}
   }
 
   // ── ATTENDANCE ────────────────────────────────────────────────────────────
@@ -111,25 +121,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Today's attendance row, or null when not checked in yet.
   Map<String, dynamic>? get _attRow => _attToday;
 
-  Future<Position?> _currentPosition() async {
-    try {
-      var perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
-      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return null;
-      return await Geolocator
-          .getCurrentPosition(desiredAccuracy: LocationAccuracy.high)
-          .timeout(const Duration(seconds: 8));
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _checkIn() async {
     setState(() => _attActing = true);
     HapticFeedback.mediumImpact();
-    final pos = await _currentPosition(); // graceful: null when denied/unavailable
+    final fix = await currentFix(); // graceful: no position when denied/unavailable
     try {
-      final res = await _api.attendanceCheckIn(latitude: pos?.latitude, longitude: pos?.longitude);
+      final res = await _api.attendanceCheckIn(
+        latitude: fix.latitude, longitude: fix.longitude, accuracyM: fix.accuracy, isMocked: fix.isMocked);
       final row = AttendanceFields.rowFrom(res);
       if (mounted && row != null) setState(() => _attToday = row);
       if (mounted) showAppToast(context, 'Checked in. Have a great day!', isSuccess: true);
@@ -153,8 +151,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _checkOut() async {
     setState(() => _attActing = true);
     HapticFeedback.mediumImpact();
+    final fix = await currentFix();
     try {
-      final res = await _api.attendanceCheckOut();
+      final res = await _api.attendanceCheckOut(
+        latitude: fix.latitude, longitude: fix.longitude, accuracyM: fix.accuracy, isMocked: fix.isMocked);
       final row = AttendanceFields.rowFrom(res);
       if (mounted && row != null) setState(() => _attToday = row);
       if (mounted) showAppToast(context, 'Checked out. See you tomorrow!', isSuccess: true);
@@ -205,6 +205,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }));
   }
 
+  /// Terms re-acceptance (with the grace deadline) and exit notices.
+  List<Widget> _onboardingBanners() {
+    final out = <Widget>[];
+    final c = _onboarding;
+    if (c['tnc_current'] == false && c['engagement_model'] != null) {
+      final grace = c['tnc_grace_until'];
+      out.add(NoticeBox(
+        icon: Icons.gavel_rounded,
+        color: grace != null ? AppColors.warning : AppColors.error,
+        text: grace != null
+            ? 'The gardener terms have changed. Accept them by ${formatDate(grace)} to keep getting job offers.\nनई शर्तें ${formatDate(grace)} तक स्वीकार करें।'
+            : 'The gardener terms have changed. You will not get new job offers until you accept them.\nनई शर्तें स्वीकार करने तक नए ऑफ़र नहीं मिलेंगे।',
+        action: GestureDetector(
+          onTap: () => _push(TermsScreen(
+            initialLang: c['preferred_language']?.toString(),
+            graceUntil: grace?.toString(),
+          )).then((_) => _loadOnboarding()),
+          child: Text('Read & accept ›', style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.forest)),
+        ),
+      ));
+      out.add(const SizedBox(height: 12));
+    }
+    final exit = c['exit'];
+    if (exit is Map && exit['status'] == 'scheduled') {
+      out.add(NoticeBox(
+        icon: Icons.logout_rounded,
+        color: AppColors.warning,
+        text: 'Your last working day is ${formatDate(exit['exit_date'])} (${exit['exit_type']}).',
+      ));
+      out.add(const SizedBox(height: 12));
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
@@ -213,14 +247,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isAvailable = gp['is_available'] == true;
     final hour = DateTime.now().hour;
     final greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-    final totals = _earnings?['totals'] as Map<String, dynamic>?;
-    num _toNum(dynamic v) {
-      if (v == null) return 0;
-      if (v is num) return v;
-      return num.tryParse(v.toString()) ?? 0;
-    }
-    final weeklyTotal = _toNum(totals?['total_earnings']);
-    final avgRating   = _toNum(gp['rating'] ?? gp['avg_rating']);
+    final avgRating   = toNumber(gp['rating'] ?? gp['avg_rating']);
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -289,8 +316,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               children: [
                 const SizedBox(height: 20),
+                ..._onboardingBanners(),
                 Row(children: [
-                  Expanded(child: _StatMini(label: 'Weekly', value: '₹${(weeklyTotal).toStringAsFixed(0)}', icon: Icons.account_balance_wallet_rounded, color: AppColors.gold, dark: true)),
+                  Expanded(child: _StatMini(label: 'This month', value: _monthPaise == null ? '—' : formatPaise(_monthPaise!.round()), icon: Icons.account_balance_wallet_rounded, color: AppColors.gold, dark: true)),
                   const SizedBox(width: 10),
                   Expanded(child: _StatMini(label: 'Jobs Today', value: '${_todayJobs.length}', icon: Icons.check_circle_rounded, color: AppColors.success)),
                   const SizedBox(width: 10),
@@ -344,25 +372,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ])),
                     Icon(Icons.chevron_right_rounded, size: 20,
                         color: _offerCount > 0 ? Colors.white54 : AppColors.textFaint),
-                  ]),
-                ),
-                const SizedBox(height: 12),
-                // Policy earnings — this month's accrued pay + monthly statements.
-                PremiumCard(
-                  onTap: () => _push(const PolicyEarningsScreen()),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                  child: Row(children: [
-                    Container(
-                      width: 40, height: 40,
-                      decoration: BoxDecoration(color: AppColors.success.withOpacity(0.10), borderRadius: BorderRadius.circular(12)),
-                      child: const Icon(Icons.savings_rounded, size: 20, color: AppColors.success),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('Earnings', style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.text)),
-                      Text('This month\'s pay & monthly statements', style: GoogleFonts.poppins(fontSize: 11, color: AppColors.textMuted)),
-                    ])),
-                    const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textFaint),
                   ]),
                 ),
                 const SizedBox(height: 12),
